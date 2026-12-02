@@ -9,8 +9,9 @@ import { requireSafetyCommentForTypeAssertionRule } from "./rules/require-safety
 
 /**
  * The six anti-slop rules that @cloudflare/oxlint-config lacks. The other
- * eighteen anti-slop rules are left out here: twelve of them the preset already
- * enables, and the Effect rules because this project does not use Effect.
+ * twelve general anti-slop rules are left out because the preset already
+ * enables them, and the Effect rules are left out because this project does
+ * not use Effect.
  */
 const antiSlopPlugin = eslintCompatPlugin({
 	meta: { name: "anti-slop" },
