@@ -505,9 +505,9 @@ const STANDING_ELEMENTS = ["goal", "context", "constraints", "done-when"] as con
 const SHAPING_ON = { shaper: { enabled: true } };
 
 /**
- * Whether an outside value is a JSON object. The one parse step at each boundary where outside
- * JSON enters (a JSON.parse result, a model reply, a session entry, a file read): callers branch
- * on the domain value instead of narrowing the representation.
+ * Whether an outside value is a JSON object. The one parse step where outside JSON enters: a
+ * test reads back a log the fixture wrote, or the package manifest, through JSON.parse, and
+ * callers branch on the domain value instead of narrowing the representation.
  */
 function isRecord(value: unknown): value is JsonObject {
 	if (Array.isArray(value)) {
