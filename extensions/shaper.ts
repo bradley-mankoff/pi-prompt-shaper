@@ -90,9 +90,9 @@ function isStringValue(value: JsonValue | undefined): value is string {
 type ScoutFrontmatter = { model?: JsonValue; tools?: JsonValue };
 
 /**
- * Whether a decoded JSON value is a JSON array. The one parse step for a tools
- * list: callers branch on the domain value instead of narrowing the
- * representation.
+ * Whether a decoded JSON value is a JSON array. The one parse step where an
+ * outside list enters (a tools list, the scout's text parts): callers branch
+ * on the domain value instead of narrowing the representation.
  */
 function isJsonArray(value: JsonValue | undefined): value is ReadonlyArray<JsonValue> {
 	return Array.isArray(value);
