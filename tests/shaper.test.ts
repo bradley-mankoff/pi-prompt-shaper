@@ -26,7 +26,16 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import type {
+	DefaultResourceLoader,
+	ExtensionContext,
+	ExtensionRunner,
+	ExtensionShortcut,
+	ExtensionUIContext,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 
 const root = join(import.meta.dirname, "..");
 const extension = join(root, "extensions", "shaper.ts");
@@ -496,6 +505,32 @@ const STANDING_ELEMENTS = ["goal", "context", "constraints", "done-when"] as con
 const SHAPING_ON = { shaper: { enabled: true } };
 
 /**
+ * Whether an outside value is a JSON object. The one parse step where outside JSON enters: a
+ * test reads back a log the fixture wrote, or the package manifest, through JSON.parse, and
+ * callers branch on the domain value instead of narrowing the representation.
+ */
+function isRecord(value: unknown): value is JsonObject {
+	if (Array.isArray(value)) {
+		return false;
+	}
+
+	return Object(value) === value;
+}
+
+/** Whether a decoded JSON value is a string. Callers branch on the domain value. */
+function isStringValue(value: unknown): value is string {
+	return String(value) === value;
+}
+
+/** Whether a decoded JSON value is a number. Callers branch on the domain value. */
+function isNumberValue(value: unknown): value is number {
+	return Number(value) === value;
+}
+
+/** The settings a test writes for pi to read: only the Shaper's on-switch. */
+type ShaperTestSettings = { shaper?: { enabled?: boolean } };
+
+/**
  * What a test sets up before pi runs: the settings pi reads, and how the session's model answers
  * the Shaper's three calls, the element report the check receives, the fills and marks the
  * inference receives, and the fields the reshape receives. A test that names none gets the
@@ -503,7 +538,7 @@ const SHAPING_ON = { shaper: { enabled: true } };
  * must refuse.
  */
 type WorkspaceOptions = {
-	settings?: Record<string, unknown>;
+	settings?: ShaperTestSettings;
 	check?: string;
 	infer?: string;
 	ask?: string;
@@ -668,27 +703,68 @@ function scoutWorkspace(reply: string): Workspace {
  * Shaper's calls. A test that names no answer leaves the variables out, so the provider's and the
  * scout's own defaults answer.
  */
-const piEnv = (workspace: Workspace): Record<string, string | undefined> => ({
-	...process.env,
-	HOME: workspace.home,
-	PI_CODING_AGENT_DIR: workspace.agentDir,
-	// The Shaper's Correction log is one file outside every repo: under the data folder, as the
-	// Tweaker's is, so a test reads the record instead of reaching the Boss's own log.
-	XDG_DATA_HOME: workspace.data,
-	PI_SKIP_VERSION_CHECK: "1",
-	PI_OFFLINE: "1",
-	PI_TELEMETRY: "0",
-	// The workspace's own bin comes first, so a test that puts the scout's pi there shadows the
-	// installed one for every process the session starts.
-	PATH: [workspace.bin, process.env.PATH].filter(Boolean).join(delimiter),
-	SHAPER_TEST_LOG: workspace.log,
-	SHAPER_TEST_SCOUT_LOG: workspace.scoutLog,
-	...(workspace.check === undefined ? {} : { SHAPER_TEST_CHECK_REPORT: workspace.check }),
-	...(workspace.infer === undefined ? {} : { SHAPER_TEST_INFER_REPORT: workspace.infer }),
-	...(workspace.ask === undefined ? {} : { SHAPER_TEST_ASK_REPORT: workspace.ask }),
-	...(workspace.reshape === undefined ? {} : { SHAPER_TEST_RESHAPE_REPORT: workspace.reshape }),
-	...(workspace.scoutReply === undefined ? {} : { SHAPER_TEST_SCOUT_REPLY: workspace.scoutReply }),
-});
+/**
+ * The environment a pi process runs a test in: the process's own environment with the workspace's
+ * folders and the test provider's log and canned replies laid over it. A canned reply stays
+ * absent when the test names none, so the provider's own default answers.
+ */
+type ShaperTestEnv = {
+	HOME: string;
+	PI_CODING_AGENT_DIR: string;
+	XDG_DATA_HOME: string;
+	PI_SKIP_VERSION_CHECK: string;
+	PI_OFFLINE: string;
+	PI_TELEMETRY: string;
+	PATH: string;
+	SHAPER_TEST_LOG: string;
+	SHAPER_TEST_SCOUT_LOG: string;
+	SHAPER_TEST_CHECK_REPORT?: string;
+	SHAPER_TEST_INFER_REPORT?: string;
+	SHAPER_TEST_ASK_REPORT?: string;
+	SHAPER_TEST_RESHAPE_REPORT?: string;
+	SHAPER_TEST_SCOUT_REPLY?: string;
+};
+
+const piEnv = (workspace: Workspace): ShaperTestEnv => {
+	const env: ShaperTestEnv = {
+		...process.env,
+		HOME: workspace.home,
+		PI_CODING_AGENT_DIR: workspace.agentDir,
+		// The Shaper's Correction log is one file outside every repo: under the data folder, as the
+		// Tweaker's is, so a test reads the record instead of reaching the Boss's own log.
+		XDG_DATA_HOME: workspace.data,
+		PI_SKIP_VERSION_CHECK: "1",
+		PI_OFFLINE: "1",
+		PI_TELEMETRY: "0",
+		// The workspace's own bin comes first, so a test that puts the scout's pi there shadows the
+		// installed one for every process the session starts.
+		PATH: [workspace.bin, process.env.PATH].filter(Boolean).join(delimiter),
+		SHAPER_TEST_LOG: workspace.log,
+		SHAPER_TEST_SCOUT_LOG: workspace.scoutLog,
+	};
+
+	if (workspace.check !== undefined) {
+		env.SHAPER_TEST_CHECK_REPORT = workspace.check;
+	}
+
+	if (workspace.infer !== undefined) {
+		env.SHAPER_TEST_INFER_REPORT = workspace.infer;
+	}
+
+	if (workspace.ask !== undefined) {
+		env.SHAPER_TEST_ASK_REPORT = workspace.ask;
+	}
+
+	if (workspace.reshape !== undefined) {
+		env.SHAPER_TEST_RESHAPE_REPORT = workspace.reshape;
+	}
+
+	if (workspace.scoutReply !== undefined) {
+		env.SHAPER_TEST_SCOUT_REPLY = workspace.scoutReply;
+	}
+
+	return env;
+};
 
 /**
  * Put the workspace's environment in place: a temporary HOME and agent folder, which pi's auth
@@ -716,15 +792,31 @@ function applyPiEnvironment(workspace: Workspace): () => void {
 /** What pi's resource loader reports it loaded: the extensions, and any extension that failed to load. */
 type LoadedExtensions = { errors: Array<unknown>; extensions: Array<{ sourceInfo: { path: string } }> };
 
+/** The resolved keybindings pi's runner reads, as pi's own runner types them. */
+type RunnerKeybindings = Parameters<ExtensionRunner["getShortcuts"]>[0];
+
+/** What pi's resource loader offers these tests: a reload and the extensions it found. */
+type TestResourceLoader = {
+	reload(): Promise<void>;
+	getExtensions(): LoadedExtensions;
+};
+
+/** The UI calls the Shaper tests stand in for: the three the Shaper uses. */
+type TestUIContext = Pick<ExtensionUIContext, "notify" | "setEditorText" | "editor">;
+
 /** The slice of pi's SDK these tests use. */
 type PiSdk = {
-	DefaultResourceLoader: new (options: Record<string, unknown>) => {
-		reload(): Promise<void>;
-		getExtensions(): LoadedExtensions;
-	};
-	createAgentSession(options: Record<string, unknown>): Promise<{ session: SdkSession }>;
-	SessionManager: { inMemory(cwd: string): unknown };
-	SettingsManager: { create(cwd: string, agentDir: string): unknown };
+	DefaultResourceLoader: typeof DefaultResourceLoader;
+	createAgentSession(options: {
+		cwd: string;
+		agentDir: string;
+		model: typeof MAIN_MODEL;
+		resourceLoader: TestResourceLoader;
+		sessionManager: SessionManager;
+		settingsManager: SettingsManager;
+	}): Promise<{ session: SdkSession }>;
+	SessionManager: { inMemory(cwd: string): SessionManager };
+	SettingsManager: { create(cwd: string, agentDir: string): SettingsManager };
 };
 
 /** The result of a bash run, as pi's session records it in the history a `!` command leaves. */
@@ -734,10 +826,10 @@ type BashResult = { output: string; exitCode: number | undefined; cancelled: boo
 type SdkSession = {
 	prompt(text: string, options?: { images?: Array<SdkImage> }): Promise<void>;
 	recordBashResult(command: string, result: BashResult): void;
-	bindExtensions(bindings: { uiContext: ExtensionUIContext; mode: "tui" }): Promise<void>;
+	bindExtensions(bindings: { uiContext: TestUIContext; mode: "tui" }): Promise<void>;
 	extensionRunner: {
-		getShortcuts(keybindings: Record<string, unknown>): Map<string, { handler(ctx: unknown): void | Promise<void> }>;
-		createContext(): unknown;
+		getShortcuts(keybindings: RunnerKeybindings): Map<string, ExtensionShortcut>;
+		createContext(): ExtensionContext;
 	};
 	dispose(): void;
 };
@@ -778,9 +870,11 @@ function piPackageRoot(): string {
 		const manifest = join(directory, "package.json");
 
 		if (existsSync(manifest)) {
-			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+			const parsed: unknown = JSON.parse(readFileSync(manifest, "utf8"));
 
-			if (name === "@earendil-works/pi-coding-agent") {return directory;}
+			if (!isRecord(parsed)) {continue;}
+
+			if (parsed["name"] === "@earendil-works/pi-coding-agent") {return directory;}
 		}
 
 		if (dirname(directory) === directory) {throw new Error(`the package that holds ${bin} is not on disk`);}
@@ -790,8 +884,23 @@ function piPackageRoot(): string {
 /** pi's SDK, loaded once from the installed package. */
 let piSdk: Promise<PiSdk> | undefined;
 
+/**
+ * Whether a loaded module offers the SDK entry points these tests load: the loader, the session
+ * factory and the two managers. The install these tests run against ships them, so anything else
+ * is a broken install rather than a shape to branch on.
+ */
+function isPiSdk(value: unknown): value is PiSdk {
+	return isRecord(value) && "DefaultResourceLoader" in value && "createAgentSession" in value && "SessionManager" in value && "SettingsManager" in value;
+}
+
 const loadPiSdk = (): Promise<PiSdk> =>
-	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module) => module as PiSdk));
+	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module) => {
+		if (!isPiSdk(module)) {
+			throw new Error("the installed pi package does not export the SDK entry points these tests load");
+		}
+
+		return module;
+	}));
 
 /** One request the test provider saw, as it wrote it to the log. */
 type Request = {
@@ -802,12 +911,46 @@ type Request = {
 	messages: Array<string>;
 };
 
+/** Whether a logged value names one of the test provider's request kinds. */
+function isRequestKind(value: JsonValue): value is Request["kind"] {
+	return value === "main" || value === "check" || value === "infer" || value === "ask" || value === "reshape";
+}
+
+/** One logged request, read back the way the provider wrote it. A malformed line is the test's fault, not a case to answer. */
+function parseRequestLine(line: string): Request {
+	const parsed: unknown = JSON.parse(line);
+
+	if (!isRecord(parsed)) {
+		throw new Error(`the test provider logged a line that is not a request: ${line}`);
+	}
+
+	const provider = parsed["provider"];
+	const model = parsed["model"];
+	const kind = parsed["kind"];
+	const system = parsed["system"];
+	const messages = parsed["messages"];
+
+	if (!isStringValue(provider) || !isStringValue(model) || !isStringValue(system)) {
+		throw new Error(`the test provider logged a request without its provider, model or system: ${line}`);
+	}
+
+	if (!isRequestKind(kind)) {
+		throw new Error(`the test provider logged a request of no known kind: ${line}`);
+	}
+
+	if (!Array.isArray(messages) || !messages.every(isStringValue)) {
+		throw new Error(`the test provider logged a request without its messages: ${line}`);
+	}
+
+	return { provider, model, kind, system, messages };
+}
+
 /** Every request the test provider wrote, in order. */
 function requests(workspace: Workspace): Array<Request> {
 	return readFileSync(workspace.log, "utf8")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as Request);
+		.map(parseRequestLine);
 }
 
 /** Every request the Shaper sent the session's model to check a prompt's standing elements. */
@@ -842,12 +985,34 @@ function askRequests(workspace: Workspace): Array<Request> {
 /** One call the Shaper made to the scout agent, as the scout's own process recorded it. */
 type ScoutCall = { cwd: string; args: Array<string> };
 
+/** One logged scout call, read back the way the scout's own process wrote it. */
+function parseScoutCall(line: string): ScoutCall {
+	const parsed: unknown = JSON.parse(line);
+
+	if (!isRecord(parsed)) {
+		throw new Error(`the scout logged a line that is not a call: ${line}`);
+	}
+
+	const cwd = parsed["cwd"];
+	const args = parsed["args"];
+
+	if (!isStringValue(cwd)) {
+		throw new Error(`the scout logged a call without the folder it ran in: ${line}`);
+	}
+
+	if (!Array.isArray(args) || !args.every(isStringValue)) {
+		throw new Error(`the scout logged a call without its arguments: ${line}`);
+	}
+
+	return { cwd, args };
+}
+
 /** Every call the Shaper made to the scout agent, in order. */
 function scoutCalls(workspace: Workspace): Array<ScoutCall> {
 	return readFileSync(workspace.scoutLog, "utf8")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as ScoutCall);
+		.map(parseScoutCall);
 }
 
 /** The value one flag of a call carries, or undefined when the call has no such flag. */
@@ -895,12 +1060,111 @@ type ShapeRecord = {
 /** Where a test's Shaper Correction log lives: under the data folder piEnv hands pi as XDG_DATA_HOME. */
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-shaper", "corrections.jsonl");
 
+/** Whether an outside value is one standing element as the Correction log records it. */
+function isLoggedElement(value: unknown): value is LoggedElement {
+	if (!isRecord(value)) {
+		return false;
+	}
+
+	const words: unknown = value["words"];
+	const source: unknown = value["source"];
+
+	return (
+		isStringValue(value["element"]) &&
+		isStringValue(value["standing"]) &&
+		(words === undefined || isStringValue(words)) &&
+		(source === undefined || isStringValue(source))
+	);
+}
+
+/** Whether a logged value names one of the outcomes the Correction log records. */
+function isShapeOutcome(value: JsonValue): value is ShapeRecord["outcome"] {
+	return value === "shaped" || value === "kept" || value === "reverted" || value === "edited";
+}
+
+/** One Correction log record, read back the way the Shaper wrote it. */
+function parseShapeRecord(line: string): ShapeRecord {
+	const parsed: unknown = JSON.parse(line);
+
+	if (!isRecord(parsed)) {
+		throw new Error(`the Correction log holds a line that is not a record: ${line}`);
+	}
+
+	const id = parsed["id"];
+	const sessionId = parsed["sessionId"];
+	const model = parsed["model"];
+	const thinkingLevel = parsed["thinkingLevel"];
+	const original = parsed["original"];
+	const time = parsed["time"];
+	const durationMs = parsed["durationMs"];
+	const outcome = parsed["outcome"];
+	const shaped = parsed["shaped"];
+	const elements = parsed["elements"];
+	const repoPath = parsed["repoPath"];
+	const remote = parsed["remote"];
+	const commit = parsed["commit"];
+	const shapeRecordId: unknown = parsed["shapeRecordId"];
+
+	if (
+		!isStringValue(id) ||
+		!isStringValue(sessionId) ||
+		!isStringValue(model) ||
+		!isStringValue(thinkingLevel) ||
+		!isStringValue(original) ||
+		!isStringValue(time) ||
+		!isStringValue(shaped) ||
+		!isStringValue(repoPath) ||
+		!isStringValue(remote) ||
+		!isStringValue(commit)
+	) {
+		throw new Error(`the Correction log holds a record without its words: ${line}`);
+	}
+
+	if (!isNumberValue(durationMs)) {
+		throw new Error(`the Correction log holds a record without its measured run time: ${line}`);
+	}
+
+	if (!isShapeOutcome(outcome)) {
+		throw new Error(`the Correction log holds a record of no known outcome: ${line}`);
+	}
+
+	if (!Array.isArray(elements) || !elements.every(isLoggedElement)) {
+		throw new Error(`the Correction log holds a record without its elements: ${line}`);
+	}
+
+	if (shapeRecordId !== undefined && !isStringValue(shapeRecordId)) {
+		throw new Error(`the Correction log holds a follow-up record that names no shape: ${line}`);
+	}
+
+	const record: ShapeRecord = {
+		id,
+		sessionId,
+		model,
+		thinkingLevel,
+		original,
+		time,
+		durationMs,
+		outcome,
+		shaped,
+		elements,
+		repoPath,
+		remote,
+		commit,
+	};
+
+	if (shapeRecordId !== undefined) {
+		record.shapeRecordId = shapeRecordId;
+	}
+
+	return record;
+}
+
 /** Every record in the Shaper's Correction log, in the order it was written. */
 function correctionRecords(path: string): Array<ShapeRecord> {
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as ShapeRecord);
+		.map(parseShapeRecord);
 }
 
 /** One notice the Shaper showed the Boss through pi's UI. */
@@ -939,8 +1203,9 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 	const rounds: Array<RoundReading> = [];
 	let editor = "";
 
-	// pi types the whole UI port; only the calls the Shaper uses are implemented, so the cast avoids
-	// a stand-in full of no-ops. The notices, the rounds and the editor text are what the Boss reads.
+	// pi types the whole UI port; only the three calls the Shaper uses are named, so the stand-in
+	// stays three methods instead of a full port of no-ops. The notices, the rounds and the editor
+	// text are what the Boss reads.
 	const ui = {
 		notify: (message: string, type?: Notice["type"]) => notices.push({ message, type }),
 		setEditorText: (text: string) => {
@@ -953,7 +1218,7 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 
 			return workspace.answer === undefined ? undefined : `${prefill} ${workspace.answer}`;
 		},
-	} as unknown as ExtensionUIContext;
+	};
 
 	const restore = applyPiEnvironment(workspace);
 
@@ -1037,7 +1302,9 @@ async function waitForEditor(session: OpenSession, text: string): Promise<void> 
 			throw new Error(`the editor never held the shape: ${JSON.stringify(session.editorText())}`);
 		}
 
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		await new Promise((resolve) => {
+			setTimeout(resolve, 5);
+		});
 	}
 }
 
