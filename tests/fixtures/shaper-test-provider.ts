@@ -15,16 +15,8 @@
  */
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-	createAssistantMessageEventStream,
-	getSystemMessageText,
-	type Api,
-	type AssistantMessage,
-	type AssistantMessageEventStream,
-	type Context,
-	type Model,
-	type SimpleStreamOptions,
-} from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getSystemMessageText } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** The provider this fixture registers, which stands for the model the session runs on. */
 const provider = "shaper-test";
@@ -92,7 +84,7 @@ const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: true,
-	input: ["text"] as ("text" | "image")[],
+	input: ["text"] as Array<"text" | "image">,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -126,19 +118,26 @@ function systemOf(context: Context): string {
 	const systemMessages = context.messages.flatMap((entry) =>
 		entry.role === "system" ? [getSystemMessageText(entry)] : [],
 	);
+
 	return [context.systemPrompt ?? "", ...systemMessages].filter(Boolean).join("\n");
 }
 
 /** The text a message carries. */
 const textOf = (entry: unknown): string => {
-	if (typeof entry !== "object" || entry === null) return "";
+	if (typeof entry !== "object" || entry === null) {return "";}
+
 	const { content } = entry as { content?: unknown };
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("\n");
@@ -149,10 +148,14 @@ const textOf = (entry: unknown): string => {
  * the reshape are told apart from the prompt's own run by their first line.
  */
 function kindOf(system: string): RequestKind {
-	if (system.includes(CHECK_MARK)) return "check";
-	if (system.includes(INFER_MARK)) return "infer";
-	if (system.includes(ASK_MARK)) return "ask";
-	if (system.includes(RESHAPE_MARK)) return "reshape";
+	if (system.includes(CHECK_MARK)) {return "check";}
+
+	if (system.includes(INFER_MARK)) {return "infer";}
+
+	if (system.includes(ASK_MARK)) {return "ask";}
+
+	if (system.includes(RESHAPE_MARK)) {return "reshape";}
+
 	return "main";
 }
 
@@ -173,6 +176,7 @@ function record(requested: Model<Api>, context: Context): RequestKind {
 			messages: context.messages.filter((entry) => entry.role !== "system").map(textOf),
 		})}\n`,
 	);
+
 	return kind;
 }
 
@@ -185,6 +189,7 @@ function replyOf(requested: Model<Api>, text: string): AssistantMessageEventStre
 	stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: reply });
 	stream.push({ type: "text_end", contentIndex: 0, content: text, partial: reply });
 	stream.push({ type: "done", reason: "stop", message: reply });
+
 	return stream;
 }
 
@@ -197,6 +202,7 @@ export default function shaperTestProvider(pi: ExtensionAPI): void {
 		models: [model("main")],
 		streamSimple: (requested: Model<Api>, context: Context, _options?: SimpleStreamOptions) => {
 			const kind = record(requested, context);
+
 			return replyOf(requested, replyFor[kind]());
 		},
 	});
