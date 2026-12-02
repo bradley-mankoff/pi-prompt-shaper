@@ -14,9 +14,9 @@
  * sessions through a fresh environment.
  */
 import { appendFileSync } from "node:fs";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream, getSystemMessageText } from '@earendil-works/pi-ai';
-import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Message, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** The provider this fixture registers, which stands for the model the session runs on. */
 const provider = "shaper-test";
@@ -80,11 +80,12 @@ const replyFor: Record<RequestKind, () => string> = {
 	reshape: reshapeReply,
 };
 
-const model = (id: string) => ({
+/** The session's own model as this fixture registers it: a chat model reading text. */
+const model = (id: string): ProviderModelConfig => ({
 	id,
 	name: id,
 	reasoning: true,
-	input: ["text"] as Array<"text" | "image">,
+	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -122,25 +123,15 @@ function systemOf(context: Context): string {
 	return [context.systemPrompt ?? "", ...systemMessages].filter(Boolean).join("\n");
 }
 
-/** The text a message carries. */
-const textOf = (entry: unknown): string => {
-	if (typeof entry !== "object" || entry === null) {return "";}
+/** The text a message carries: its string content, or the text parts of its content. */
+const textOf = (entry: Message): string => {
+	const content = entry.content;
 
-	const { content } = entry as { content?: unknown };
+	if (!Array.isArray(content)) {
+		return content;
+	}
 
-	if (typeof content === "string") {return content;}
-
-	if (!Array.isArray(content)) {return "";}
-
-	return content
-		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) {return [];}
-
-			const { type, text } = part as { type?: unknown; text?: unknown };
-
-			return type === "text" && typeof text === "string" ? [text] : [];
-		})
-		.join("\n");
+	return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 };
 
 /**
