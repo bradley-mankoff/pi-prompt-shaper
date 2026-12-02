@@ -61,12 +61,73 @@ import { readFileSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, JsonObject, JsonValue, Model } from "@earendil-works/pi-ai";
 
 /** What pi's settings.json holds under the shaper key. */
 type ShaperSettings = { enabled?: boolean };
+
+/**
+ * Whether an outside value is a JSON object. The one parse step at each boundary where outside
+ * JSON enters (a JSON.parse result, a model reply, a session entry, a file read): callers branch
+ * on the domain value instead of narrowing the representation.
+ */
+function isRecord(value: unknown): value is JsonObject {
+	if (Array.isArray(value)) {
+		return false;
+	}
+
+	return Object(value) === value;
+}
+
+/** Whether a decoded JSON value is a string. Callers branch on the domain value. */
+function isStringValue(value: JsonValue | undefined): value is string {
+	return String(value) === value;
+}
+
+/** The frontmatter the scout definition carries: the model and the tools it names. */
+type ScoutFrontmatter = { model?: JsonValue; tools?: JsonValue };
+
+/**
+ * Whether a decoded JSON value is a JSON array. The one parse step where an
+ * outside list enters (a tools list, the scout's text parts): callers branch
+ * on the domain value instead of narrowing the representation.
+ */
+function isJsonArray(value: JsonValue | undefined): value is ReadonlyArray<JsonValue> {
+	return Array.isArray(value);
+}
+
+/**
+ * The text one scout message carries. The scout runs as its own pi process, so
+ * its output is outside JSON: a string is the answer, an array carries text
+ * parts, and anything else is no answer.
+ */
+function scoutMessageText(content: JsonValue): string {
+	if (isStringValue(content)) {
+		return content;
+	}
+
+	if (!isJsonArray(content)) {
+		return "";
+	}
+
+	return content
+		.flatMap((part) => {
+			if (!isRecord(part)) {
+				return [];
+			}
+
+			return part["type"] === "text" && isStringValue(part["text"]) ? [part["text"]] : [];
+		})
+		.join("\n");
+}
+
+/** Every fill source, in the order the notice reads them. */
+const FILL_SOURCES: ReadonlyArray<FillSource> = ["session", "scout", "answer"];
+
+/** The session facts every Shaper record carries. */
+type SessionFacts = { sessionId: string; model: string; thinkingLevel: string };
 
 /**
  * pi's effective settings as `pi.getSettings()` returns them. The alias exists because pi's own
@@ -76,7 +137,23 @@ type PiSettings = ReturnType<ExtensionAPI["getSettings"]>;
 
 /** The shaper settings pi holds, before any default is filled in. */
 function shaperSettings(settings: PiSettings): ShaperSettings {
-	return (settings as { shaper?: ShaperSettings }).shaper ?? {};
+	for (const [key, value] of Object.entries(settings)) {
+		if (key !== "shaper") {
+			continue;
+		}
+
+		const candidate: unknown = value;
+
+		if (!isRecord(candidate)) {
+			return {};
+		}
+
+		const enabled = candidate["enabled"];
+
+		return enabled === true ? { enabled: true } : {};
+	}
+
+	return {};
 }
 
 /** Whether shaping is on. It is off unless the setting says exactly `true`, so an omitted setting keeps silence. */
@@ -154,7 +231,7 @@ const textOf = (message: AssistantMessage): string =>
  * The one JSON object a reply carries, or `undefined` when the reply is not one. A fenced block is
  * unwrapped first because models often answer with one.
  */
-function readJsonObject(reply: string): Record<string, unknown> | undefined {
+function readJsonObject(reply: string): JsonObject | undefined {
 	const text = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 	let parsed: unknown;
 
@@ -164,9 +241,9 @@ function readJsonObject(reply: string): Record<string, unknown> | undefined {
 		return undefined;
 	}
 
-	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+	if (!isRecord(parsed)) {return undefined;}
 
-	return parsed as Record<string, unknown>;
+	return parsed;
 }
 
 /**
@@ -184,7 +261,7 @@ function readElementReport(reply: string): Array<ElementReport> | undefined {
 	for (const element of STANDING_ELEMENTS) {
 		const present = reported[element];
 
-		if (typeof present !== "boolean") {return undefined;}
+		if (present !== true && present !== false) {return undefined;}
 
 		report.push({ element, present });
 	}
@@ -260,25 +337,30 @@ const PROJECT_NOTES_MAX_CHARS = 6000;
  */
 const LOOKUP_TIMEOUT_MS = 2000;
 
-/** The text one session message carries: its string content, or the text parts of its content. */
-function messageText(content: unknown): string {
-	if (typeof content === "string") {return content;}
+/**
+ * One message pi hands the Shaper at the session boundary: a chat message, or a session entry
+ * like a bash run or a summary. The parse happens here, once, and the rest of the file works
+ * with checked text.
+ */
+type SessionMessage = SessionProjection["messages"][number];
 
-	if (!Array.isArray(content)) {return "";}
+/**
+ * The text one session message carries: its string content, or the text parts of its content.
+ * Entries that carry no text, like a bash run or a summary, carry none, so the conversation
+ * skips them the way it skips an empty message.
+ */
+function messageText(message: SessionMessage): string {
+	if (!("content" in message)) {return "";}
 
-	return content
-		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) {return [];}
+	const content = message.content;
 
-			const { type, text } = part as { type?: unknown; text?: unknown };
+	if (!Array.isArray(content)) {return content;}
 
-			return type === "text" && typeof text === "string" ? [text] : [];
-		})
-		.join("\n");
+	return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
 /** What the conversation calls the speaker of one session message. */
-function speakerOf(role: unknown): string {
+function speakerOf(role: SessionMessage["role"]): string {
 	if (role === "user") {return "Boss";}
 
 	if (role === "assistant") {return "Assistant";}
@@ -293,21 +375,18 @@ function speakerOf(role: unknown): string {
  * characters: the inference reads what the Boss and the agent said, and a long session must not
  * turn every thin prompt into a second full context.
  */
-function conversationText(messages: ReadonlyArray<unknown>): string {
+function conversationText(messages: ReadonlyArray<SessionMessage>): string {
 	const lines: Array<string> = [];
 	let budget = SESSION_CONTEXT_MAX_CHARS;
 
 	for (const message of [...messages].reverse()) {
 		if (lines.length >= SESSION_CONTEXT_MAX_MESSAGES || budget <= 0) {break;}
 
-		if (typeof message !== "object" || message === null) {continue;}
-
-		const { role, content } = message as { role?: unknown; content?: unknown };
-		const text = messageText(content).trim();
+		const text = messageText(message).trim();
 
 		if (text === "") {continue;}
 
-		const line = `${speakerOf(role)}: ${text.slice(0, budget)}`;
+		const line = `${speakerOf(message.role)}: ${text.slice(0, budget)}`;
 		budget -= line.length;
 		lines.push(line);
 	}
@@ -383,11 +462,11 @@ async function beadsMemories(read: SessionRead): Promise<string | undefined> {
 		return undefined;
 	}
 
-	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+	if (!isRecord(parsed)) {return undefined;}
 
-	const lines = Object.entries(parsed as Record<string, unknown>)
-		.filter(([key, value]) => key !== "schema_version" && typeof value === "string")
-		.map(([key, value]) => `- ${key}: ${(value as string).trim()}`);
+	const lines = Object.entries(parsed).flatMap(([key, value]) =>
+		key !== "schema_version" && isStringValue(value) ? [`- ${key}: ${value.trim()}`] : [],
+	);
 
 	return lines.length === 0 ? undefined : lines.join("\n").slice(0, BEADS_MAX_CHARS);
 }
@@ -500,22 +579,23 @@ function isSessionWords(fill: string, carried: ReadonlySet<string>): boolean {
 
 /** What the inference said about one absent element, read against the session's words. */
 function inferenceFor(
-	reported: Record<string, unknown>,
+	reported: JsonObject,
 	element: StandingElement,
 	carried: ReadonlySet<string>,
 ): Inference {
 	const entry = reported[element];
 
-	if (typeof entry !== "object" || entry === null) {return "ask";}
+	if (!isRecord(entry)) {return "ask";}
 
-	const { filled, scout } = entry as { filled?: unknown; scout?: unknown };
+	const filled = entry["filled"];
+	const scout = entry["scout"];
 
 	// A fill the session's words do not carry is no fill: the entry falls through to its mark, and to a
 	// question when it names no place, so an invented answer can never fill an element. An entry that
 	// carries only a question reaches the same mark.
-	if (typeof filled === "string" && isSessionWords(filled, carried)) {return { filled: filled.trim() };}
+	if (isStringValue(filled) && isSessionWords(filled, carried)) {return { filled: filled.trim() };}
 
-	if (typeof scout === "string" && scout.trim() !== "") {return { scout: scout.trim() };}
+	if (isStringValue(scout) && scout.trim() !== "") {return { scout: scout.trim() };}
 
 	return "ask";
 }
@@ -580,10 +660,10 @@ const SCOUT_TIMEOUT_MS = 30_000;
 const SCOUT_NOT_FOUND = "NOT FOUND";
 
 /** The tools an agent definition names, either as the comma-separated list pi takes or as a YAML array. */
-function scoutTools(tools: unknown): Array<string> {
-	const named = typeof tools === "string" ? tools.split(",") : Array.isArray(tools) ? tools : [];
+function scoutTools(tools: JsonValue | undefined): Array<string> {
+	const named = isStringValue(tools) ? tools.split(",") : isJsonArray(tools) ? tools : [];
 
-	return named.flatMap((tool) => (typeof tool === "string" && tool.trim() !== "" ? [tool.trim()] : []));
+	return named.flatMap((tool) => (isStringValue(tool) && tool.trim() !== "" ? [tool.trim()] : []));
 }
 
 /**
@@ -594,13 +674,13 @@ function scoutTools(tools: unknown): Array<string> {
 function scoutDefinition(): ScoutDefinition | undefined {
 	try {
 		const definition = readFileSync(join(getAgentDir(), "agents", `${SCOUT_AGENT}.md`), "utf8");
-		const { frontmatter, body } = parseFrontmatter<{ model?: unknown; tools?: unknown }>(definition);
+		const { frontmatter, body } = parseFrontmatter<ScoutFrontmatter>(definition);
 		const instructions = body.trim();
 
 		if (instructions === "") {return undefined;}
 
 		const model =
-			typeof frontmatter.model === "string" && frontmatter.model.trim() !== ""
+			isStringValue(frontmatter.model) && frontmatter.model.trim() !== ""
 				? frontmatter.model.trim()
 				: undefined;
 
@@ -679,17 +759,17 @@ function scoutAnswer(output: string): string | undefined {
 			continue;
 		}
 
-		if (typeof event !== "object" || event === null) {continue;}
+		if (!isRecord(event)) {continue;}
 
-		const { type, message } = event as { type?: unknown; message?: unknown };
+		const { type, message } = event;
 
-		if (type !== "message_end" || typeof message !== "object" || message === null) {continue;}
+		if (type !== "message_end" || !isRecord(message)) {continue;}
 
-		const { role, content } = message as { role?: unknown; content?: unknown };
+		const { role, content } = message;
 
-		if (role !== "assistant") {continue;}
+		if (role !== "assistant" || content === undefined) {continue;}
 
-		reply = messageText(content);
+		reply = scoutMessageText(content);
 	}
 
 	const answer = reply.trim().split(/\n\s*\n/)[0]?.trim() ?? "";
@@ -952,13 +1032,14 @@ function readQuestions(reply: string, elements: ReadonlyArray<StandingElement>):
 	for (const element of elements) {
 		const entry = reported[element];
 
-		if (typeof entry !== "object" || entry === null) {return undefined;}
+		if (!isRecord(entry)) {return undefined;}
 
-		const { question, suggested } = entry as { question?: unknown; suggested?: unknown };
+		const question = entry["question"];
+		const suggested = entry["suggested"];
 
-		if (typeof question !== "string" || question.trim() === "") {return undefined;}
+		if (!isStringValue(question) || question.trim() === "") {return undefined;}
 
-		if (typeof suggested !== "string" || suggested.trim() === "") {return undefined;}
+		if (!isStringValue(suggested) || suggested.trim() === "") {return undefined;}
 
 		questions.push({ element, question: question.trim(), suggested: suggested.trim() });
 	}
@@ -1120,7 +1201,7 @@ async function askRound(
 	states: ReadonlyArray<ElementState>,
 	sessionText: string,
 ): Promise<Array<ElementState>> {
-	const gaps = states.filter((state) => state.standing === "ask").map(({ element }) => element);
+	const gaps = states.flatMap((state) => (state.standing === "ask" ? [state.element] : []));
 
 	if (gaps.length === 0) {return [...states];}
 
@@ -1265,7 +1346,7 @@ function readShapeFields(
 	for (const element of elements) {
 		const text = reported[element];
 
-		if (typeof text !== "string" || text.trim() === "") {return undefined;}
+		if (!isStringValue(text) || text.trim() === "") {return undefined;}
 
 		fields[element] = text.trim();
 	}
@@ -1313,7 +1394,7 @@ function reshapeContext(prompt: string, plan: ShapePlan): Context {
  * shape can be rendered. The one place the partial record is proved complete, so no caller casts.
  */
 function isCompleteShape(fields: Partial<ShapeFields>): fields is ShapeFields {
-	return STANDING_ELEMENTS.every((element) => typeof fields[element] === "string");
+	return STANDING_ELEMENTS.every((element) => isStringValue(fields[element]));
 }
 
 /**
@@ -1362,8 +1443,8 @@ const REVERT_KEY = "alt+r";
 
 /** The notice after a reshape, naming the elements each source filled when any did. */
 function shapeNotice(fills: ReadonlyArray<Fill>): string {
-	const filled = (Object.keys(FILL_SOURCE_PHRASES) as Array<FillSource>).flatMap((source) => {
-		const elements = fills.filter((fill) => fill.source === source).map(({ element }) => element);
+	const filled = FILL_SOURCES.flatMap((source) => {
+		const elements = fills.flatMap((fill) => (fill.source === source ? [fill.element] : []));
 
 		return elements.length === 0 ? [] : [`${elements.join(", ")} filled ${FILL_SOURCE_PHRASES[source]}`];
 	});
@@ -1479,7 +1560,7 @@ async function appendCorrectionRecord(
 }
 
 /** The session facts every Shaper record carries: its id, the model and the thinking level it ran at. */
-function sessionFacts(ctx: ExtensionContext): { sessionId: string; model: string; thinkingLevel: string } {
+function sessionFacts(ctx: ExtensionContext): SessionFacts {
 	return {
 		sessionId: ctx.sessionManager.getSessionId(),
 		model: ctx.model === undefined ? "" : `${ctx.model.provider}/${ctx.model.id}`,

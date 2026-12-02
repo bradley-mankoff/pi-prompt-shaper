@@ -727,9 +727,13 @@ type PiSdk = {
 	SettingsManager: { create(cwd: string, agentDir: string): unknown };
 };
 
+/** The result of a bash run, as pi's session records it in the history a `!` command leaves. */
+type BashResult = { output: string; exitCode: number | undefined; cancelled: boolean; truncated: boolean };
+
 /** The session operations the in-process tests use. */
 type SdkSession = {
 	prompt(text: string, options?: { images?: Array<SdkImage> }): Promise<void>;
+	recordBashResult(command: string, result: BashResult): void;
 	bindExtensions(bindings: { uiContext: ExtensionUIContext; mode: "tui" }): Promise<void>;
 	extensionRunner: {
 		getShortcuts(keybindings: Record<string, unknown>): Map<string, { handler(ctx: unknown): void | Promise<void> }>;
@@ -917,6 +921,8 @@ type SessionReadings = { notices: Array<Notice>; rounds: Array<RoundReading>; lo
  */
 type OpenSession = SessionReadings & {
 	prompt(text: string, images?: Array<SdkImage>): Promise<void>;
+	/** Leave a `!` run in the session history, the way the Boss's own command runs do. */
+	recordBash(command: string, output: string): void;
 	editorText(): string;
 	press(key: string): Promise<void>;
 	dispose(): void;
@@ -996,6 +1002,10 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 				editor = "";
 
 				return session.prompt(text, { images });
+			},
+			// A `!` run leaves a message with no text content in the session history.
+			recordBash: (command, output) => {
+				session.recordBashResult(command, { output, exitCode: 0, cancelled: false, truncated: false });
 			},
 			editorText: () => editor,
 			// Press one key the way the TUI does: through the shortcut the extension registered, with pi's
@@ -1114,6 +1124,32 @@ test("a thin prompt engages the Shaper, which reports each standing element as p
 		THIN,
 		"the main model received the words the Boss typed and nothing else",
 	);
+});
+
+test("a session holding a bash run still shapes the next thin prompt, skipping the run's message", async () => {
+	const workspace = makeWorkspace({
+		settings: SHAPING_ON,
+		check: '{"goal":true,"context":false,"constraints":false,"done-when":false}',
+	});
+
+	await withSession(workspace, async (session) => {
+		// A `!` run leaves a message with no text content in the session; the next thin prompt
+		// the Boss types must shape rather than crash reading it.
+		session.recordBash("echo hi", "hi");
+		await session.prompt(THIN);
+		assert.deepEqual(
+			session.notices.map(({ message }) => message),
+			[
+				"Shaper: thin prompt. goal present; context marked for a question; constraints marked for a question; done-when marked for a question",
+			],
+			"the Boss is told which standing elements the thin prompt carries, past the bash run",
+		);
+		assert.equal(
+			mainRequests(workspace).at(-1)?.messages.at(-1),
+			THIN,
+			"the main model received the words the Boss typed and nothing else",
+		);
+	});
 });
 
 test("a long complete typed prompt passes through untouched, and the Shaper says nothing", async () => {
