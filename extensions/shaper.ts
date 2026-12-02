@@ -61,32 +61,19 @@ import { readFileSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import type { Api, AssistantMessage, Context, JsonObject, JsonValue, Message, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, JsonObject, JsonValue, Model } from "@earendil-works/pi-ai";
 
 /** What pi's settings.json holds under the shaper key. */
 type ShaperSettings = { enabled?: boolean };
 
 /**
- * Whether an outside JSON value is a JSON object. The one parse step for a
- * JSON.parse result: callers branch on the domain value instead of narrowing
- * the representation.
+ * Whether an outside value is a JSON object. The one parse step at each boundary where outside
+ * JSON enters (a JSON.parse result, a model reply, a session entry, a file read): callers branch
+ * on the domain value instead of narrowing the representation.
  */
-function isUnknownRecord(value: unknown): value is JsonObject {
-	if (Array.isArray(value)) {
-		return false;
-	}
-
-	return Object(value) === value;
-}
-
-/**
- * Whether a decoded JSON value is a JSON object. The one parse step for every
- * model reply and file read after the first: callers branch on the domain
- * value instead of narrowing the representation.
- */
-function isRecord(value: JsonValue | undefined): value is JsonObject {
+function isRecord(value: unknown): value is JsonObject {
 	if (Array.isArray(value)) {
 		return false;
 	}
@@ -157,7 +144,7 @@ function shaperSettings(settings: PiSettings): ShaperSettings {
 
 		const candidate: unknown = value;
 
-		if (!isUnknownRecord(candidate)) {
+		if (!isRecord(candidate)) {
 			return {};
 		}
 
@@ -254,7 +241,7 @@ function readJsonObject(reply: string): JsonObject | undefined {
 		return undefined;
 	}
 
-	if (!isUnknownRecord(parsed)) {return undefined;}
+	if (!isRecord(parsed)) {return undefined;}
 
 	return parsed;
 }
@@ -350,15 +337,30 @@ const PROJECT_NOTES_MAX_CHARS = 6000;
  */
 const LOOKUP_TIMEOUT_MS = 2000;
 
-/** The text one session message carries: its string content, or the text parts of its content. */
-function messageText(content: Message["content"]): string {
+/**
+ * One message pi hands the Shaper at the session boundary: a chat message, or a session entry
+ * like a bash run or a summary. The parse happens here, once, and the rest of the file works
+ * with checked text.
+ */
+type SessionMessage = SessionProjection["messages"][number];
+
+/**
+ * The text one session message carries: its string content, or the text parts of its content.
+ * Entries that carry no text, like a bash run or a summary, carry none, so the conversation
+ * skips them the way it skips an empty message.
+ */
+function messageText(message: SessionMessage): string {
+	if (!("content" in message)) {return "";}
+
+	const content = message.content;
+
 	if (!Array.isArray(content)) {return content;}
 
 	return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
 /** What the conversation calls the speaker of one session message. */
-function speakerOf(role: Message["role"]): string {
+function speakerOf(role: SessionMessage["role"]): string {
 	if (role === "user") {return "Boss";}
 
 	if (role === "assistant") {return "Assistant";}
@@ -373,14 +375,14 @@ function speakerOf(role: Message["role"]): string {
  * characters: the inference reads what the Boss and the agent said, and a long session must not
  * turn every thin prompt into a second full context.
  */
-function conversationText(messages: ReadonlyArray<Message>): string {
+function conversationText(messages: ReadonlyArray<SessionMessage>): string {
 	const lines: Array<string> = [];
 	let budget = SESSION_CONTEXT_MAX_CHARS;
 
 	for (const message of [...messages].reverse()) {
 		if (lines.length >= SESSION_CONTEXT_MAX_MESSAGES || budget <= 0) {break;}
 
-		const text = messageText(message.content).trim();
+		const text = messageText(message).trim();
 
 		if (text === "") {continue;}
 
@@ -460,7 +462,7 @@ async function beadsMemories(read: SessionRead): Promise<string | undefined> {
 		return undefined;
 	}
 
-	if (!isUnknownRecord(parsed)) {return undefined;}
+	if (!isRecord(parsed)) {return undefined;}
 
 	const lines = Object.entries(parsed).flatMap(([key, value]) =>
 		key !== "schema_version" && isStringValue(value) ? [`- ${key}: ${value.trim()}`] : [],
@@ -757,7 +759,7 @@ function scoutAnswer(output: string): string | undefined {
 			continue;
 		}
 
-		if (!isUnknownRecord(event)) {continue;}
+		if (!isRecord(event)) {continue;}
 
 		const { type, message } = event;
 
