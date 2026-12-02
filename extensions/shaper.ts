@@ -157,12 +157,15 @@ const textOf = (message: AssistantMessage): string =>
 function readJsonObject(reply: string): Record<string, unknown> | undefined {
 	const text = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 	let parsed: unknown;
+
 	try {
 		parsed = JSON.parse(text);
 	} catch {
 		return undefined;
 	}
-	if (typeof parsed !== "object" || parsed === null) return undefined;
+
+	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+
 	return parsed as Record<string, unknown>;
 }
 
@@ -171,15 +174,21 @@ function readJsonObject(reply: string): Record<string, unknown> | undefined {
  * A reply is usable only when it names all four elements with a boolean each, so a cut-off or
  * partial answer can never pass for a check.
  */
-function readElementReport(reply: string): ElementReport[] | undefined {
+function readElementReport(reply: string): Array<ElementReport> | undefined {
 	const reported = readJsonObject(reply);
-	if (reported === undefined) return undefined;
-	const report: ElementReport[] = [];
+
+	if (reported === undefined) {return undefined;}
+
+	const report: Array<ElementReport> = [];
+
 	for (const element of STANDING_ELEMENTS) {
 		const present = reported[element];
-		if (typeof present !== "boolean") return undefined;
+
+		if (typeof present !== "boolean") {return undefined;}
+
 		report.push({ element, present });
 	}
+
 	return report;
 }
 
@@ -200,12 +209,16 @@ function checkContext(prompt: string): Context {
  */
 async function askModel(ctx: ExtensionContext, context: Context): Promise<string | undefined> {
 	const model: Model<Api> | undefined = ctx.model;
-	if (model === undefined) return undefined;
+
+	if (model === undefined) {return undefined;}
+
 	try {
 		const reply = await ctx.modelRegistry
 			.streamSimple(model, context, { sessionId: ctx.sessionManager.getSessionId() })
 			.result();
-		if (reply.stopReason !== "stop") return undefined;
+
+		if (reply.stopReason !== "stop") {return undefined;}
+
 		return textOf(reply);
 	} catch {
 		return undefined;
@@ -216,8 +229,9 @@ async function askModel(ctx: ExtensionContext, context: Context): Promise<string
  * Ask the session's own model which standing elements one typed prompt carries. A reply that is not
  * one report per element answers `undefined`.
  */
-async function checkElements(ctx: ExtensionContext, prompt: string): Promise<ElementReport[] | undefined> {
+async function checkElements(ctx: ExtensionContext, prompt: string): Promise<Array<ElementReport> | undefined> {
 	const reply = await askModel(ctx, checkContext(prompt));
+
 	return reply === undefined ? undefined : readElementReport(reply);
 }
 
@@ -248,12 +262,16 @@ const LOOKUP_TIMEOUT_MS = 2000;
 
 /** The text one session message carries: its string content, or the text parts of its content. */
 function messageText(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("\n");
@@ -261,9 +279,12 @@ function messageText(content: unknown): string {
 
 /** What the conversation calls the speaker of one session message. */
 function speakerOf(role: unknown): string {
-	if (role === "user") return "Boss";
-	if (role === "assistant") return "Assistant";
-	if (role === "toolResult") return "Tool result";
+	if (role === "user") {return "Boss";}
+
+	if (role === "assistant") {return "Assistant";}
+
+	if (role === "toolResult") {return "Tool result";}
+
 	return "Session";
 }
 
@@ -272,19 +293,25 @@ function speakerOf(role: unknown): string {
  * characters: the inference reads what the Boss and the agent said, and a long session must not
  * turn every thin prompt into a second full context.
  */
-function conversationText(messages: readonly unknown[]): string {
-	const lines: string[] = [];
+function conversationText(messages: ReadonlyArray<unknown>): string {
+	const lines: Array<string> = [];
 	let budget = SESSION_CONTEXT_MAX_CHARS;
+
 	for (const message of [...messages].reverse()) {
-		if (lines.length >= SESSION_CONTEXT_MAX_MESSAGES || budget <= 0) break;
-		if (typeof message !== "object" || message === null) continue;
+		if (lines.length >= SESSION_CONTEXT_MAX_MESSAGES || budget <= 0) {break;}
+
+		if (typeof message !== "object" || message === null) {continue;}
+
 		const { role, content } = message as { role?: unknown; content?: unknown };
 		const text = messageText(content).trim();
-		if (text === "") continue;
+
+		if (text === "") {continue;}
+
 		const line = `${speakerOf(role)}: ${text.slice(0, budget)}`;
 		budget -= line.length;
 		lines.push(line);
 	}
+
 	return lines.reverse().join("\n");
 }
 
@@ -305,7 +332,7 @@ type SessionContext = {
 };
 
 /** A read-only command run in the session's folder, answering what it printed or `undefined`. */
-type SessionRead = (command: string, args: string[]) => Promise<string | undefined>;
+type SessionRead = (command: string, args: Array<string>) => Promise<string | undefined>;
 
 /**
  * Run one read-only command in the session's folder and answer what it printed, or `undefined` when
@@ -316,11 +343,12 @@ type SessionRead = (command: string, args: string[]) => Promise<string | undefin
 async function readCommand(
 	pi: ExtensionAPI,
 	command: string,
-	args: string[],
+	args: Array<string>,
 	cwd: string,
 ): Promise<string | undefined> {
 	try {
 		const { code, stdout } = await pi.exec(command, args, { cwd, timeout: LOOKUP_TIMEOUT_MS });
+
 		return code === 0 ? stdout : undefined;
 	} catch {
 		return undefined;
@@ -333,6 +361,7 @@ async function readCommand(
  */
 async function branchOf(read: SessionRead): Promise<string | undefined> {
 	const branch = (await read("git", ["branch", "--show-current"]))?.trim();
+
 	return branch === undefined || branch === "" ? undefined : branch;
 }
 
@@ -343,17 +372,23 @@ async function branchOf(read: SessionRead): Promise<string | undefined> {
  */
 async function beadsMemories(read: SessionRead): Promise<string | undefined> {
 	const output = await read("bd", ["memories", "--json"]);
-	if (output === undefined) return undefined;
+
+	if (output === undefined) {return undefined;}
+
 	let parsed: unknown;
+
 	try {
 		parsed = JSON.parse(output);
 	} catch {
 		return undefined;
 	}
-	if (typeof parsed !== "object" || parsed === null) return undefined;
+
+	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+
 	const lines = Object.entries(parsed as Record<string, unknown>)
 		.filter(([key, value]) => key !== "schema_version" && typeof value === "string")
 		.map(([key, value]) => `- ${key}: ${(value as string).trim()}`);
+
 	return lines.length === 0 ? undefined : lines.join("\n").slice(0, BEADS_MAX_CHARS);
 }
 
@@ -365,6 +400,7 @@ async function beadsMemories(read: SessionRead): Promise<string | undefined> {
  */
 function projectNotes(systemPrompt: string): string | undefined {
 	const section = /<project_context>([\s\S]*?)<\/project_context>/.exec(systemPrompt)?.[1]?.trim();
+
 	return section === undefined || section === "" ? undefined : section.slice(0, PROJECT_NOTES_MAX_CHARS);
 }
 
@@ -377,15 +413,23 @@ function projectNotes(systemPrompt: string): string | undefined {
 async function sessionContext(pi: ExtensionAPI, ctx: ExtensionContext): Promise<SessionContext> {
 	const repo = ctx.cwd;
 	const read: SessionRead = (command, args) => readCommand(pi, command, args, repo);
-	const sources: SessionSource[] = [{ label: "Repo", text: repo }];
+	const sources: Array<SessionSource> = [{ label: "Repo", text: repo }];
 	const branch = await branchOf(read);
-	if (branch !== undefined) sources.push({ label: "Branch", text: branch });
+
+	if (branch !== undefined) {sources.push({ label: "Branch", text: branch });}
+
 	const beads = await beadsMemories(read);
-	if (beads !== undefined) sources.push({ label: "Beads", text: beads });
+
+	if (beads !== undefined) {sources.push({ label: "Beads", text: beads });}
+
 	const conversation = conversationText(ctx.sessionManager.buildSessionProjection().messages);
-	if (conversation !== "") sources.push({ label: "Session so far", text: conversation });
+
+	if (conversation !== "") {sources.push({ label: "Session so far", text: conversation });}
+
 	const notes = projectNotes(ctx.getSystemPrompt());
-	if (notes !== undefined) sources.push({ label: "Project notes", text: notes });
+
+	if (notes !== undefined) {sources.push({ label: "Project notes", text: notes });}
+
 	return {
 		text: sources.map(({ label, text }) => `${label}:\n${text}`).join("\n\n"),
 		words: new Set(wordsOf(sources.map(({ text }) => text).join("\n"))),
@@ -423,7 +467,7 @@ element's name, and exactly one of these three forms per entry:
  * prompt as typed. The inference and the question round read the same facts, so they read them
  * through the same call and differ only in the instructions above it.
  */
-function cascadeText(prompt: string, context: string, lacking: readonly StandingElement[]): string {
+function cascadeText(prompt: string, context: string, lacking: ReadonlyArray<StandingElement>): string {
 	return `The prompt lacks: ${lacking.join(", ")}.
 
 ${context}
@@ -433,8 +477,9 @@ ${prompt}`;
 }
 
 /** The request the inference sends: its instructions, and the session context with the prompt as typed. */
-function inferContext(prompt: string, context: string, absent: readonly StandingElement[]): Context {
+function inferContext(prompt: string, context: string, absent: ReadonlyArray<StandingElement>): Context {
 	const text = cascadeText(prompt, context, absent);
+
 	return {
 		systemPrompt: INFER_INSTRUCTIONS,
 		messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
@@ -449,6 +494,7 @@ function inferContext(prompt: string, context: string, absent: readonly Standing
  */
 function isSessionWords(fill: string, carried: ReadonlySet<string>): boolean {
 	const filled = wordsOf(fill);
+
 	return filled.length > 0 && filled.every((word) => carried.has(word));
 }
 
@@ -459,13 +505,18 @@ function inferenceFor(
 	carried: ReadonlySet<string>,
 ): Inference {
 	const entry = reported[element];
-	if (typeof entry !== "object" || entry === null) return "ask";
+
+	if (typeof entry !== "object" || entry === null) {return "ask";}
+
 	const { filled, scout } = entry as { filled?: unknown; scout?: unknown };
+
 	// A fill the session's words do not carry is no fill: the entry falls through to its mark, and to a
 	// question when it names no place, so an invented answer can never fill an element. An entry that
 	// carries only a question reaches the same mark.
-	if (typeof filled === "string" && isSessionWords(filled, carried)) return { filled: filled.trim() };
-	if (typeof scout === "string" && scout.trim() !== "") return { scout: scout.trim() };
+	if (typeof filled === "string" && isSessionWords(filled, carried)) {return { filled: filled.trim() };}
+
+	if (typeof scout === "string" && scout.trim() !== "") {return { scout: scout.trim() };}
+
 	return "ask";
 }
 
@@ -488,15 +539,17 @@ async function inferAbsent(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	prompt: string,
-	absent: readonly StandingElement[],
+	absent: ReadonlyArray<StandingElement>,
 ): Promise<InferenceRun> {
 	const session = await sessionContext(pi, ctx);
 	const reply = await askModel(ctx, inferContext(prompt, session.text, absent));
 	const reported = reply === undefined ? undefined : readJsonObject(reply);
+
 	const decisions =
 		reported === undefined
 			? new Map<StandingElement, Inference>()
 			: new Map(absent.map((element) => [element, inferenceFor(reported, element, session.words)]));
+
 	return { decisions, session };
 }
 
@@ -506,7 +559,7 @@ async function inferAbsent(
  * reads it from the user's agent folder, where pi keeps its agents, and starts the lookup with it,
  * so the Shaper holds no read tool and never looks a gap up itself.
  */
-type ScoutDefinition = { instructions: string; model?: string; tools: readonly string[] };
+type ScoutDefinition = { instructions: string; model?: string; tools: ReadonlyArray<string> };
 
 /** The agent a placeable gap goes to: the name its file carries in the agent folder pi reads. */
 const SCOUT_AGENT = "scout";
@@ -518,7 +571,7 @@ const SCOUT_AGENT = "scout";
  * file. bash could still write, and was kept because without it a scout cannot run the lookups its
  * own definition names.
  */
-const SCOUT_READ_TOOLS: readonly string[] = ["read", "bash", "grep", "find", "ls"];
+const SCOUT_READ_TOOLS: ReadonlyArray<string> = ["read", "bash", "grep", "find", "ls"];
 
 /** How long one scout lookup may run before the gap goes without it. */
 const SCOUT_TIMEOUT_MS = 30_000;
@@ -527,8 +580,9 @@ const SCOUT_TIMEOUT_MS = 30_000;
 const SCOUT_NOT_FOUND = "NOT FOUND";
 
 /** The tools an agent definition names, either as the comma-separated list pi takes or as a YAML array. */
-function scoutTools(tools: unknown): string[] {
+function scoutTools(tools: unknown): Array<string> {
 	const named = typeof tools === "string" ? tools.split(",") : Array.isArray(tools) ? tools : [];
+
 	return named.flatMap((tool) => (typeof tool === "string" && tool.trim() !== "" ? [tool.trim()] : []));
 }
 
@@ -542,13 +596,17 @@ function scoutDefinition(): ScoutDefinition | undefined {
 		const definition = readFileSync(join(getAgentDir(), "agents", `${SCOUT_AGENT}.md`), "utf8");
 		const { frontmatter, body } = parseFrontmatter<{ model?: unknown; tools?: unknown }>(definition);
 		const instructions = body.trim();
-		if (instructions === "") return undefined;
+
+		if (instructions === "") {return undefined;}
+
 		const model =
 			typeof frontmatter.model === "string" && frontmatter.model.trim() !== ""
 				? frontmatter.model.trim()
 				: undefined;
+
 		const named = scoutTools(frontmatter.tools);
 		const readOnly = named.filter((tool) => SCOUT_READ_TOOLS.includes(tool));
+
 		return { instructions, model, tools: readOnly.length === 0 ? SCOUT_READ_TOOLS : readOnly };
 	} catch {
 		// A missing or malformed definition is no scout to ask, and never a reason the prompt cannot go on.
@@ -576,9 +634,10 @@ type ScoutLookup = { found: string } | "not-found";
  * answer to a question are both fills, so both get one share: an answer the cap has no room for
  * would be looked up or typed and then lost.
  */
-function fillBudget(prompt: string, fills: readonly Fill[], gaps: number): number {
+function fillBudget(prompt: string, fills: ReadonlyArray<Fill>, gaps: number): number {
 	const filled = fills.reduce((words, fill) => words + wordCount(fill.words), 0);
 	const room = reshapeCap(prompt) - wordCount(prompt) - SHAPE_HEADER_WORDS - filled;
+
 	return Math.floor(room / gaps);
 }
 
@@ -590,6 +649,7 @@ function fillBudget(prompt: string, fills: readonly Fill[], gaps: number): numbe
  */
 function scoutTask(question: ScoutQuestion): string {
 	const { prompt, gap, budget } = question;
+
 	return `Look up one gap in a prompt the Boss is typing, so the gap can be filled with what the sources say instead of a guess.
 
 The gap: ${gap.element}. Where the session says it can be looked up: ${gap.place}.
@@ -607,23 +667,35 @@ ${prompt}`;
  */
 function scoutAnswer(output: string): string | undefined {
 	let reply = "";
+
 	for (const line of output.split("\n")) {
-		if (line.trim() === "") continue;
+		if (line.trim() === "") {continue;}
+
 		let event: unknown;
+
 		try {
 			event = JSON.parse(line);
 		} catch {
 			continue;
 		}
-		if (typeof event !== "object" || event === null) continue;
+
+		if (typeof event !== "object" || event === null) {continue;}
+
 		const { type, message } = event as { type?: unknown; message?: unknown };
-		if (type !== "message_end" || typeof message !== "object" || message === null) continue;
+
+		if (type !== "message_end" || typeof message !== "object" || message === null) {continue;}
+
 		const { role, content } = message as { role?: unknown; content?: unknown };
-		if (role !== "assistant") continue;
+
+		if (role !== "assistant") {continue;}
+
 		reply = messageText(content);
 	}
+
 	const answer = reply.trim().split(/\n\s*\n/)[0]?.trim() ?? "";
-	if (answer === "" || answer.toUpperCase().startsWith(SCOUT_NOT_FOUND)) return undefined;
+
+	if (answer === "" || answer.toUpperCase().startsWith(SCOUT_NOT_FOUND)) {return undefined;}
+
 	return answer;
 }
 
@@ -653,7 +725,9 @@ async function askScout(
 	question: ScoutQuestion,
 ): Promise<ScoutLookup> {
 	const args = ["--mode", "json", "-p", "--no-session"];
-	if (scout.model !== undefined) args.push("--model", scout.model);
+
+	if (scout.model !== undefined) {args.push("--model", scout.model);}
+
 	args.push(
 		"--tools",
 		scout.tools.join(", "),
@@ -661,11 +735,15 @@ async function askScout(
 		scout.instructions,
 		scoutTask(question),
 	);
+
 	try {
 		const { code, stdout } = await pi.exec("pi", args, { cwd: ctx.cwd, timeout: SCOUT_TIMEOUT_MS });
 		const answer = code === 0 ? scoutAnswer(stdout) : undefined;
-		if (answer === undefined) return "not-found";
+
+		if (answer === undefined) {return "not-found";}
+
 		const found = withinBudget(answer, question.budget);
+
 		return found === "" ? "not-found" : { found };
 	} catch {
 		return "not-found";
@@ -673,7 +751,7 @@ async function askScout(
 }
 
 /** The places the scout is asked about: every gap the session could place but not fill. */
-function placeableGaps(states: readonly ElementState[]): ScoutGap[] {
+function placeableGaps(states: ReadonlyArray<ElementState>): Array<ScoutGap> {
 	return states.flatMap((state) => (state.standing === "scout" ? [{ element: state.element, place: state.place }] : []));
 }
 
@@ -681,7 +759,7 @@ function placeableGaps(states: readonly ElementState[]): ScoutGap[] {
  * The notice while the scout looks a gap up, so a slow lookup never reads as a frozen editor: the
  * Boss pressed Enter and waits for the lookup, which may run up to the scout's timeout.
  */
-function scoutingNotice(gaps: readonly ScoutGap[]): string {
+function scoutingNotice(gaps: ReadonlyArray<ScoutGap>): string {
 	return `Shaper: scouting ${gaps.map(({ element }) => element).join(", ")}.`;
 }
 
@@ -699,27 +777,38 @@ async function placeGaps(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	prompt: string,
-	states: readonly ElementState[],
-): Promise<ElementState[]> {
+	states: ReadonlyArray<ElementState>,
+): Promise<Array<ElementState>> {
 	const gaps = placeableGaps(states);
-	if (gaps.length === 0) return [...states];
+
+	if (gaps.length === 0) {return [...states];}
+
 	const scout = scoutDefinition();
-	if (scout === undefined) return [...states];
+
+	if (scout === undefined) {return [...states];}
+
 	const budget = fillBudget(prompt, fillsOf(states), gaps.length);
+
 	if (budget < 1) {
 		return states.map((state): ElementState =>
 			state.standing === "scout" ? { element: state.element, standing: "ask" } : state,
 		);
 	}
+
 	const questions = gaps.map((gap): ScoutQuestion => ({ prompt, gap, budget }));
 	ctx.ui.notify(scoutingNotice(gaps), "info");
 	const lookups = await Promise.all(questions.map((question) => askScout(pi, ctx, scout, question)));
 	const answers = new Map(questions.map(({ gap }, index) => [gap.element, lookups[index]] as const));
+
 	return states.map((state): ElementState => {
-		if (state.standing !== "scout") return state;
+		if (state.standing !== "scout") {return state;}
+
 		const lookup = answers.get(state.element);
-		if (lookup === undefined) return state;
-		if (lookup === "not-found") return { element: state.element, standing: "ask" };
+
+		if (lookup === undefined) {return state;}
+
+		if (lookup === "not-found") {return { element: state.element, standing: "ask" };}
+
 		return { element: state.element, standing: "filled", words: lookup.found, source: "scout" };
 	});
 }
@@ -729,15 +818,20 @@ async function placeGaps(
  * filled from the session, or a gap carrying the inference's mark.
  */
 function statesOf(
-	report: readonly ElementReport[],
+	report: ReadonlyArray<ElementReport>,
 	decisions?: ReadonlyMap<StandingElement, Inference>,
-): ElementState[] {
+): Array<ElementState> {
 	return report.map(({ element, present }): ElementState => {
-		if (present) return { element, standing: "present" };
+		if (present) {return { element, standing: "present" };}
+
 		const decision = decisions?.get(element);
-		if (decision === undefined) return { element, standing: "missing" };
-		if (decision === "ask") return { element, standing: "ask" };
-		if ("filled" in decision) return { element, standing: "filled", words: decision.filled, source: "session" };
+
+		if (decision === undefined) {return { element, standing: "missing" };}
+
+		if (decision === "ask") {return { element, standing: "ask" };}
+
+		if ("filled" in decision) {return { element, standing: "filled", words: decision.filled, source: "session" };}
+
 		return { element, standing: "scout", place: decision.scout };
 	});
 }
@@ -759,7 +853,7 @@ const FILL_SOURCE_PHRASES: Record<FillSource, string> = {
 };
 
 /** The fills a prompt's state carries, ready for the reshape and the notice. */
-function fillsOf(states: readonly ElementState[]): Fill[] {
+function fillsOf(states: ReadonlyArray<ElementState>): Array<Fill> {
 	return states.flatMap((state) =>
 		state.standing === "filled" ? [{ element: state.element, words: state.words, source: state.source }] : [],
 	);
@@ -775,7 +869,8 @@ const STANDING_PHRASES: Record<Exclude<ElementState["standing"], "filled">, stri
 
 /** The phrase one standing element's place in the cascade gets in the notice, fills naming their source. */
 function standingPhrase(state: ElementState): string {
-	if (state.standing !== "filled") return STANDING_PHRASES[state.standing];
+	if (state.standing !== "filled") {return STANDING_PHRASES[state.standing];}
+
 	return `filled ${FILL_SOURCE_PHRASES[state.source]}`;
 }
 
@@ -783,8 +878,9 @@ function standingPhrase(state: ElementState): string {
  * The notice a thin prompt earns: every element's place in the cascade, in the order the Boss reads
  * them. `missing` is a gap no inference was made for, which is every gap in a long prompt.
  */
-function thinPromptNotice(states: readonly ElementState[]): string {
+function thinPromptNotice(states: ReadonlyArray<ElementState>): string {
 	const elements = states.map((state) => `${state.element} ${standingPhrase(state)}`).join("; ");
+
 	return `Shaper: thin prompt. ${elements}`;
 }
 
@@ -801,7 +897,7 @@ const ASK_MARK = "You are the Shaper's question round.";
  * every suggestion, and the Boss can also answer by number. The question states the facts the
  * session has for it, so the Boss answers what only he knows without looking anything up.
  */
-const askInstructions = (elements: readonly StandingElement[], budget: number): string => `${ASK_MARK}
+const askInstructions = (elements: ReadonlyArray<StandingElement>, budget: number): string => `${ASK_MARK}
 Write one question round for the standing elements one typed prompt lacks, in the grilling format:
 one numbered question per element, each with the answer you would suggest.
 
@@ -822,18 +918,19 @@ Answer with one JSON object and nothing else, one entry per element, keyed by th
 type AskedQuestion = { element: StandingElement; question: string; suggested: string };
 
 /** What the round's answer gave: the fills whose words fit, and the elements whose answers did not. */
-type AnswerReading = { fills: Map<StandingElement, string>; tooLong: StandingElement[] };
+type AnswerReading = { fills: Map<StandingElement, string>; tooLong: Array<StandingElement> };
 
 /**
  * One round of questions as it is shown and as it is read back: the questions, and the words each
  * answer has room for. The two travel together so the room the Boss reads is the room the Shaper
  * enforces, which a second parameter could let drift apart.
  */
-type Round = { questions: AskedQuestion[]; budget: number };
+type Round = { questions: Array<AskedQuestion>; budget: number };
 
 /** The request the round sends: its instructions, the session context, and the prompt as typed. */
-function askContext(prompt: string, context: string, elements: readonly StandingElement[], budget: number): Context {
+function askContext(prompt: string, context: string, elements: ReadonlyArray<StandingElement>, budget: number): Context {
 	const text = cascadeText(prompt, context, elements);
+
 	return {
 		systemPrompt: askInstructions(elements, budget),
 		messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
@@ -845,18 +942,27 @@ function askContext(prompt: string, context: string, elements: readonly Standing
  * `undefined` when it is not that. A question or an answer that is absent or empty leaves the round
  * unusable, so the Boss is never shown half a round.
  */
-function readQuestions(reply: string, elements: readonly StandingElement[]): AskedQuestion[] | undefined {
+function readQuestions(reply: string, elements: ReadonlyArray<StandingElement>): Array<AskedQuestion> | undefined {
 	const reported = readJsonObject(reply);
-	if (reported === undefined) return undefined;
-	const questions: AskedQuestion[] = [];
+
+	if (reported === undefined) {return undefined;}
+
+	const questions: Array<AskedQuestion> = [];
+
 	for (const element of elements) {
 		const entry = reported[element];
-		if (typeof entry !== "object" || entry === null) return undefined;
+
+		if (typeof entry !== "object" || entry === null) {return undefined;}
+
 		const { question, suggested } = entry as { question?: unknown; suggested?: unknown };
-		if (typeof question !== "string" || question.trim() === "") return undefined;
-		if (typeof suggested !== "string" || suggested.trim() === "") return undefined;
+
+		if (typeof question !== "string" || question.trim() === "") {return undefined;}
+
+		if (typeof suggested !== "string" || suggested.trim() === "") {return undefined;}
+
 		questions.push({ element, question: question.trim(), suggested: suggested.trim() });
 	}
+
 	return questions;
 }
 
@@ -879,18 +985,21 @@ function renderRound({ questions, budget }: Round): string {
 Answer yes to accept every suggestion, or answer by number, as Q1: no, ...
 
 Each answer has room for at most ${budget} words; a longer one is left out.`;
+
 	const asked = questions
 		.map(
 			({ element, question, suggested }, index) =>
 				`❓ **Q${index + 1}** - **${element}**\n\n${question}\n\n➡️ ${suggested}`,
 		)
 		.join("\n\n---\n\n");
+
 	return `${head}\n\n${asked}`;
 }
 
 /** What the Boss left in the round's dialog after the answer line, or nothing when it is gone. */
 function answerText(dialog: string): string {
 	const at = dialog.lastIndexOf(ANSWER_LINE);
+
 	return at === -1 ? "" : dialog.slice(at + ANSWER_LINE.length).trim();
 }
 
@@ -927,6 +1036,7 @@ function answersByNumber(said: string): Map<number, string> {
 		at: match.index ?? 0,
 		opensAt: (match.index ?? 0) + match[0].length,
 	}));
+
 	return new Map(
 		marks.map((mark, index) => [
 			mark.number,
@@ -947,34 +1057,44 @@ function answersByNumber(said: string): Map<number, string> {
  */
 function answerFills(answer: string, { questions, budget }: Round): AnswerReading | undefined {
 	const said = answer.trim();
-	if (said === "") return undefined;
+
+	if (said === "") {return undefined;}
+
 	const fills = new Map<StandingElement, string>();
-	const tooLong: StandingElement[] = [];
+	const tooLong: Array<StandingElement> = [];
+
 	const take = (element: StandingElement, words: string) => {
-		if (words === "") return;
-		if (wordCount(words) > budget) tooLong.push(element);
-		else fills.set(element, words);
+		if (words === "") {return;}
+
+		if (wordCount(words) > budget) {tooLong.push(element);}
+		else {fills.set(element, words);}
 	};
+
 	const numbered = answersByNumber(said);
+
 	if (numbered.size === 0) {
 		if (ACCEPTS.test(said)) {
-			for (const { element, suggested } of questions) take(element, suggested);
+			for (const { element, suggested } of questions) {take(element, suggested);}
 		} else if (questions.length === 1) {
 			take(questions[0].element, answerWithoutDecline(said));
 		}
 	} else {
 		questions.forEach(({ element, suggested }, index) => {
 			const saidForIt = numbered.get(index + 1);
-			if (saidForIt === undefined) return;
+
+			if (saidForIt === undefined) {return;}
+
 			take(element, ACCEPTS.test(saidForIt) ? suggested : answerWithoutDecline(saidForIt));
 		});
 	}
+
 	return fills.size === 0 && tooLong.length === 0 ? undefined : { fills, tooLong };
 }
 
 /** The names of a few elements as the notices read them: "done-when", or "context and done-when". */
-function elementList(elements: readonly StandingElement[]): string {
-	if (elements.length === 1) return elements[0];
+function elementList(elements: ReadonlyArray<StandingElement>): string {
+	if (elements.length === 1) {return elements[0];}
+
 	return `${elements.slice(0, -1).join(", ")} and ${elements.at(-1)}`;
 }
 
@@ -982,7 +1102,7 @@ function elementList(elements: readonly StandingElement[]): string {
  * The notice when an answer the round took has no room in the shape: the Boss hears that his words or
  * the suggestion he accepted were left out, and the element stays open for the notice that follows.
  */
-function answerTooLongNotice(elements: readonly StandingElement[], budget: number): string {
+function answerTooLongNotice(elements: ReadonlyArray<StandingElement>, budget: number): string {
 	return `Shaper: the answer to ${elementList(elements)} runs past the ${budget} words the shape has room for, so it was left out.`;
 }
 
@@ -997,25 +1117,37 @@ function answerTooLongNotice(elements: readonly StandingElement[], budget: numbe
 async function askRound(
 	ctx: ExtensionContext,
 	prompt: string,
-	states: readonly ElementState[],
+	states: ReadonlyArray<ElementState>,
 	sessionText: string,
-): Promise<ElementState[]> {
+): Promise<Array<ElementState>> {
 	const gaps = states.filter((state) => state.standing === "ask").map(({ element }) => element);
-	if (gaps.length === 0) return [...states];
+
+	if (gaps.length === 0) {return [...states];}
+
 	const budget = fillBudget(prompt, fillsOf(states), gaps.length);
-	if (budget < 1) return [...states];
+
+	if (budget < 1) {return [...states];}
+
 	const reply = await askModel(ctx, askContext(prompt, sessionText, gaps, budget));
 	const questions = reply === undefined ? undefined : readQuestions(reply, gaps);
-	if (questions === undefined) return [...states];
+
+	if (questions === undefined) {return [...states];}
+
 	const round: Round = { questions, budget };
 	const dialog = await ctx.ui.editor(ROUND_TITLE, `${renderRound(round)}\n\n${ANSWER_LINE}`);
 	const reading = dialog === undefined ? undefined : answerFills(answerText(dialog), round);
-	if (reading === undefined) return [...states];
-	if (reading.tooLong.length > 0) ctx.ui.notify(answerTooLongNotice(reading.tooLong, round.budget), "info");
-	if (reading.fills.size === 0) return [...states];
+
+	if (reading === undefined) {return [...states];}
+
+	if (reading.tooLong.length > 0) {ctx.ui.notify(answerTooLongNotice(reading.tooLong, round.budget), "info");}
+
+	if (reading.fills.size === 0) {return [...states];}
+
 	return states.map((state): ElementState => {
-		if (state.standing !== "ask") return state;
+		if (state.standing !== "ask") {return state;}
+
 		const words = reading.fills.get(state.element);
+
 		return words === undefined ? state : { element: state.element, standing: "filled", words, source: "answer" };
 	});
 }
@@ -1051,11 +1183,12 @@ const SHAPE_WORD_CAP = 250;
 const reshapeCap = (prompt: string): number => Math.min(wordCount(prompt) * 3, SHAPE_WORD_CAP);
 
 /** Which standing elements the session already fills, and which are the model's to place. */
-type ShapePlan = { filled: readonly StandingElement[]; toPlace: readonly StandingElement[] };
+type ShapePlan = { filled: ReadonlyArray<StandingElement>; toPlace: ReadonlyArray<StandingElement> };
 
 /** Split a prompt's standing elements into the session's fills and the ones left to the model. */
-function planOf(fills: readonly Fill[]): ShapePlan {
+function planOf(fills: ReadonlyArray<Fill>): ShapePlan {
 	const filled = fills.map(({ element }) => element);
+
 	return { filled, toPlace: STANDING_ELEMENTS.filter((element) => !filled.includes(element)) };
 }
 
@@ -1069,6 +1202,7 @@ function planOf(fills: readonly Fill[]): ShapePlan {
  */
 const reshapeInstructions = (prompt: string, plan: ShapePlan): string => {
 	const budget = reshapeCap(prompt);
+
 	// The session's fills are not answered by the model: they are the session's own words, and the
 	// Shaper keeps them rather than letting a reshape reword or drop them.
 	const filledNote =
@@ -1078,6 +1212,7 @@ const reshapeInstructions = (prompt: string, plan: ShapePlan): string => {
 These elements are already filled with words that are not yours to change: ${plan.filled.join(", ")}.
 Answer only ${plan.toPlace.join(", ")}: the shape keeps the filled words as they stand.
 `;
+
 	return `${RESHAPE_MARK}
 Reorganize one short typed prompt under its four standing elements, using the prompt's own words.
 Do not change what the prompt asks for: add no requirement, step, edge case or value that the
@@ -1119,16 +1254,22 @@ const SHAPE_HEADER_WORDS = wordCount(Object.values(SHAPE_HEADERS).join(" "));
  */
 function readShapeFields(
 	reply: string,
-	elements: readonly StandingElement[],
+	elements: ReadonlyArray<StandingElement>,
 ): Partial<ShapeFields> | undefined {
 	const reported = readJsonObject(reply);
-	if (reported === undefined) return undefined;
+
+	if (reported === undefined) {return undefined;}
+
 	const fields: Partial<ShapeFields> = {};
+
 	for (const element of elements) {
 		const text = reported[element];
-		if (typeof text !== "string" || text.trim() === "") return undefined;
+
+		if (typeof text !== "string" || text.trim() === "") {return undefined;}
+
 		fields[element] = text.trim();
 	}
+
 	return fields;
 }
 
@@ -1142,11 +1283,11 @@ function renderShape(fields: ShapeFields): string {
  * inside it, in a stable order. A path or identifier stays one word, so the comparison notices when
  * one is dropped or invented.
  */
-function wordsOf(text: string): string[] {
+function wordsOf(text: string): Array<string> {
 	return text
 		.toLowerCase()
 		.split(/\s+/)
-		.map((word) => word.replace(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu, ""))
+		.map((word) => word.replaceAll(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu, ""))
 		.filter(Boolean)
 		.sort();
 }
@@ -1155,6 +1296,7 @@ function wordsOf(text: string): string[] {
 function sameWords(left: string, right: string): boolean {
 	const a = wordsOf(left);
 	const b = wordsOf(right);
+
 	return a.length === b.length && a.every((word, index) => word === b[index]);
 }
 
@@ -1184,25 +1326,34 @@ function isCompleteShape(fields: Partial<ShapeFields>): fields is ShapeFields {
 async function reshape(
 	ctx: ExtensionContext,
 	prompt: string,
-	fills: readonly Fill[],
+	fills: ReadonlyArray<Fill>,
 ): Promise<string | undefined> {
 	const plan = planOf(fills);
 	const fields: Partial<ShapeFields> = {};
-	for (const { element, words } of fills) fields[element] = words;
+
+	for (const { element, words } of fills) {fields[element] = words;}
+
 	// With every element filled from the session there is nothing for the model to place, and the
 	// shape is the session's words alone.
 	if (plan.toPlace.length > 0) {
 		const reply = await askModel(ctx, reshapeContext(prompt, plan));
 		const answered = reply === undefined ? undefined : readShapeFields(reply, plan.toPlace);
-		if (answered === undefined) return undefined;
+
+		if (answered === undefined) {return undefined;}
+
 		Object.assign(fields, answered);
 	}
-	if (!isCompleteShape(fields)) return undefined;
+
+	if (!isCompleteShape(fields)) {return undefined;}
+
 	// The words are the contract: the fields together carry every word of the prompt and of the
 	// session's fills, and no other, so a reshape cannot quietly add, drop or reword anything.
 	const supplied = [prompt, ...fills.map(({ words }) => words)].join(" ");
-	if (!sameWords(STANDING_ELEMENTS.map((element) => fields[element]).join(" "), supplied)) return undefined;
+
+	if (!sameWords(STANDING_ELEMENTS.map((element) => fields[element]).join(" "), supplied)) {return undefined;}
+
 	const shaped = renderShape(fields);
+
 	return wordCount(shaped) <= reshapeCap(prompt) ? shaped : undefined;
 }
 
@@ -1210,11 +1361,13 @@ async function reshape(
 const REVERT_KEY = "alt+r";
 
 /** The notice after a reshape, naming the elements each source filled when any did. */
-function shapeNotice(fills: readonly Fill[]): string {
-	const filled = (Object.keys(FILL_SOURCE_PHRASES) as FillSource[]).flatMap((source) => {
+function shapeNotice(fills: ReadonlyArray<Fill>): string {
+	const filled = (Object.keys(FILL_SOURCE_PHRASES) as Array<FillSource>).flatMap((source) => {
 		const elements = fills.filter((fill) => fill.source === source).map(({ element }) => element);
+
 		return elements.length === 0 ? [] : [`${elements.join(", ")} filled ${FILL_SOURCE_PHRASES[source]}`];
 	});
+
 	return `Shaper: shaped.${filled.length === 0 ? "" : ` ${filled.join("; ")}.`} ${REVERT_KEY} restores your words.`;
 }
 
@@ -1223,7 +1376,7 @@ type ShapedPrompt = {
 	original: string;
 	shaped: string;
 	/** Every standing element as the shape carries it, for the Correction log. */
-	elements: readonly ElementState[];
+	elements: ReadonlyArray<ElementState>;
 	/** When the prompt arrived, ISO 8601, and how long the Shaper's run took to shape it. */
 	time: string;
 	durationMs: number;
@@ -1268,7 +1421,7 @@ type ShapeRecord = RepoFacts & {
 	durationMs: number;
 	outcome: ShapeOutcome;
 	shaped: string;
-	elements: readonly ElementState[];
+	elements: ReadonlyArray<ElementState>;
 };
 
 /** The repo a prompt was typed in, so a shape can be judged against the code as it was then. */
@@ -1277,6 +1430,7 @@ type RepoFacts = { repoPath: string; remote: string; commit: string };
 /** The Shaper's Correction log's one file, outside every repo: under XDG_DATA_HOME, or ~/.local/share. */
 function correctionLogPath(): string {
 	const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+
 	return join(dataHome, "pi-shaper", "corrections.jsonl");
 }
 
@@ -1286,13 +1440,18 @@ function correctionLogPath(): string {
  */
 async function repoFacts(pi: ExtensionAPI, cwd: string): Promise<RepoFacts> {
 	const pathAndCommit = await pi.exec("git", ["rev-parse", "--show-toplevel", "HEAD"], { cwd });
-	if (pathAndCommit.code !== 0) return { repoPath: cwd, remote: "", commit: "" };
+
+	if (pathAndCommit.code !== 0) {return { repoPath: cwd, remote: "", commit: "" };}
+
 	// One call answers both questions, one line each: the repo's top level, then HEAD.
 	const [repoPath, commit = ""] = pathAndCommit.stdout.trim().split("\n");
 	const remoteNames = await pi.exec("git", ["remote"], { cwd });
 	const remoteName = remoteNames.stdout.split("\n").find((name) => name.trim().length > 0);
-	if (remoteName === undefined) return { repoPath, remote: "", commit };
+
+	if (remoteName === undefined) {return { repoPath, remote: "", commit };}
+
 	const url = await pi.exec("git", ["remote", "get-url", remoteName.trim()], { cwd });
+
 	return { repoPath, remote: url.code === 0 ? url.stdout.trim() : "", commit };
 }
 
@@ -1311,6 +1470,7 @@ async function appendCorrectionRecord(
 		const path = correctionLogPath();
 		await mkdir(dirname(path), { recursive: true });
 		await appendFile(path, `${JSON.stringify({ ...record, ...facts })}\n`, "utf8");
+
 		return true;
 	} catch {
 		// A Correction log that cannot be written never stops or changes the Boss's prompt.
@@ -1334,6 +1494,7 @@ function sessionFacts(ctx: ExtensionContext): { sessionId: string; model: string
  */
 async function logShape(pi: ExtensionAPI, ctx: ExtensionContext, shape: ShapedPrompt): Promise<string | undefined> {
 	const id = randomUUID();
+
 	const written = await appendCorrectionRecord(pi, ctx, {
 		id,
 		...sessionFacts(ctx),
@@ -1344,6 +1505,7 @@ async function logShape(pi: ExtensionAPI, ctx: ExtensionContext, shape: ShapedPr
 		shaped: shape.shaped,
 		elements: shape.elements,
 	});
+
 	return written ? id : undefined;
 }
 
@@ -1362,7 +1524,9 @@ async function logShapeFate(
 	sent: string = shape.shaped,
 ): Promise<void> {
 	const recordId = await shape.recorded;
-	if (recordId === undefined) return;
+
+	if (recordId === undefined) {return;}
+
 	await appendCorrectionRecord(pi, ctx, {
 		id: randomUUID(),
 		shapeRecordId: recordId,
@@ -1388,7 +1552,9 @@ export default function shaper(pi: ExtensionAPI): void {
 		description: "Shaper: restore the words you typed before the reshape",
 		handler: async (ctx) => {
 			const shape = pending;
-			if (shape === undefined) return;
+
+			if (shape === undefined) {return;}
+
 			ctx.ui.setEditorText(shape.original);
 			revertedText = shape.original;
 			pending = undefined;
@@ -1402,15 +1568,20 @@ export default function shaper(pi: ExtensionAPI): void {
 		// The run's start is the record's time: a log written after the model calls still says when the
 		// Boss typed the prompt, and how long the Shaper took to answer it.
 		const startedAt = Date.now();
+
 		// Only the Boss's own typing is a typed prompt (GLOSSARY.md).
-		if (event.source !== "interactive") return { action: "continue" };
+		if (event.source !== "interactive") {return { action: "continue" };}
+
 		// Slash commands are pi's, not the Shaper's.
-		if (event.text.startsWith("/")) return { action: "continue" };
+		if (event.text.startsWith("/")) {return { action: "continue" };}
+
 		// A shape has to wait in an editor, and print and JSON modes have none: there the prompt goes
 		// on unchecked, rather than being held back with nowhere to land.
-		if (!ctx.hasUI) return { action: "continue" };
+		if (!ctx.hasUI) {return { action: "continue" };}
+
 		// Shaping is opt-in and off by default, so a prompt is untouched unless the Boss turned it on.
-		if (!shapingEnabled(pi.getSettings())) return { action: "continue" };
+		if (!shapingEnabled(pi.getSettings())) {return { action: "continue" };}
+
 		// The Boss's own shaped text coming back from the editor goes on as it stands: accepting it is
 		// the send, and it is never checked or shaped a second time.
 		const shape = pending;
@@ -1421,46 +1592,63 @@ export default function shaper(pi: ExtensionAPI): void {
 		// left in the editor is no longer waiting.
 		pending = undefined;
 		revertedText = undefined;
+
 		if (acceptedShape || revertedOriginal) {
 			// Accepting the shape is the outcome the log is for: the Boss read the shape and kept it.
-			if (acceptedShape && shape !== undefined) await logShapeFate(pi, ctx, shape, "kept");
+			if (acceptedShape && shape !== undefined) {await logShapeFate(pi, ctx, shape, "kept");}
+
 			return { action: "continue" };
 		}
+
 		// A shape that comes back with different words was edited: a later study of the lift needs to
 		// tell the Boss's correction apart from a shape he accepted and from one he left unsent. The
 		// edited words go in the record, and the text goes on as a new typed prompt of its own.
-		if (shape !== undefined) await logShapeFate(pi, ctx, shape, "edited", event.text);
+		if (shape !== undefined) {await logShapeFate(pi, ctx, shape, "edited", event.text);}
+
 		// A shape is text in the editor, which cannot carry the prompt's images, so a prompt with images
 		// goes on as typed rather than losing them.
-		if (event.images !== undefined && event.images.length > 0) return { action: "continue" };
+		if (event.images !== undefined && event.images.length > 0) {return { action: "continue" };}
+
 		const report = await checkElements(ctx, event.text);
-		if (report === undefined) return { action: "continue" };
+
+		if (report === undefined) {return { action: "continue" };}
+
 		const absent = report.filter(({ present }) => !present).map(({ element }) => element);
+
 		// A shape has to be short in this slice, so a long prompt's gaps get no inference: the reshape
 		// could not carry a fill anywhere. Its elements are reported and it goes on as typed.
 		if (!isShort(event.text)) {
-			if (absent.length > 0) ctx.ui.notify(thinPromptNotice(statesOf(report)), "info");
+			if (absent.length > 0) {ctx.ui.notify(thinPromptNotice(statesOf(report)), "info");}
+
 			return { action: "continue" };
 		}
+
 		// The cascade's first step: the session fills what it knows, and the second sends every gap it can
 		// place but not fill to the scout. What comes back is a fill; the Shaper itself never looks
 		// anything up.
 		const inferred = absent.length === 0 ? undefined : await inferAbsent(pi, ctx, event.text, absent);
 		const states = await placeGaps(pi, ctx, event.text, statesOf(report, inferred?.decisions));
+
 		// The last resort: what neither the session nor the scout could answer goes to the Boss as one
 		// round of questions, and his answers fill their elements.
 		const answered =
 			inferred === undefined ? [...states] : await askRound(ctx, event.text, states, inferred.session.text);
+
 		// A prompt that still has a gap is reported element by element and goes on as typed.
 		if (answered.some(isGap)) {
 			ctx.ui.notify(thinPromptNotice(answered), "info");
+
 			return { action: "continue" };
 		}
+
 		const fills = fillsOf(answered);
 		const shaped = await reshape(ctx, event.text, fills);
-		if (shaped === undefined) return { action: "continue" };
+
+		if (shaped === undefined) {return { action: "continue" };}
+
 		// The reshape waits in the editor for the Boss; returning handled keeps it from sending itself.
 		const shapedAt = Date.now();
+
 		const record: ShapedPrompt = {
 			original: event.text,
 			shaped,
@@ -1468,6 +1656,7 @@ export default function shaper(pi: ExtensionAPI): void {
 			time: new Date(startedAt).toISOString(),
 			durationMs: shapedAt - startedAt,
 		};
+
 		// The record starts before the editor shows the shape, so the Boss can decide its fate at once
 		// and still have it logged; the handler waits for it so the shape is in the log when it ends.
 		const shapeToShow: PendingShape = { ...record, shapedAt, recorded: logShape(pi, ctx, record) };
@@ -1475,6 +1664,7 @@ export default function shaper(pi: ExtensionAPI): void {
 		ctx.ui.setEditorText(shaped);
 		ctx.ui.notify(shapeNotice(fills), "info");
 		await shapeToShow.recorded;
+
 		return { action: "handled" };
 	});
 }

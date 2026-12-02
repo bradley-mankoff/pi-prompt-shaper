@@ -11,9 +11,11 @@
 import { appendFileSync } from "node:fs";
 
 const log = process.env.SHAPER_TEST_SCOUT_LOG;
+
 if (log !== undefined) {
 	appendFileSync(log, `${JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) })}\n`);
 }
 
 const reply = process.env.SHAPER_TEST_SCOUT_REPLY ?? "";
+
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: reply }] } }));

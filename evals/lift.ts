@@ -33,10 +33,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 /** The package root, so the session loads this repo's extension. */
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 
 /** The question the model sees when it judges one answer. */
 const JUDGE_INSTRUCTIONS = `You are the Boss grading an assistant's answer to a coding task in a small TypeScript project. The task as you would have written it in full is below, followed by the facts it requires, each with a name.
@@ -77,7 +77,7 @@ type ArmRun = { turns: number; shapes: number; capped: boolean };
 
 /** One arm's results over every case. */
 type Arm = ArmKind & {
-	runs: ArmRun[];
+	runs: Array<ArmRun>;
 };
 
 /** The model a run uses, as the catalogue names it. */
@@ -121,7 +121,7 @@ type PiMessage = { role?: string; content?: unknown; stopReason?: string; errorM
 type PiSession = {
 	prompt(text: string): Promise<void>;
 	bindExtensions(bindings: { uiContext: unknown; mode: "tui" }): Promise<void>;
-	messages: PiMessage[];
+	messages: Array<PiMessage>;
 	dispose(): void;
 };
 
@@ -136,14 +136,20 @@ type Harness = {
 
 /** The text a message carries: its string content, or the text parts of its content. */
 function textOf(message: PiMessage | undefined): string {
-	if (message === undefined) return "";
+	if (message === undefined) {return "";}
+
 	const { content } = message;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("");
@@ -153,45 +159,55 @@ function textOf(message: PiMessage | undefined): string {
 function readJsonObject(reply: string): Record<string, unknown> | undefined {
 	const text = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 	let parsed: unknown;
+
 	try {
 		parsed = JSON.parse(text);
 	} catch {
 		return undefined;
 	}
-	if (typeof parsed !== "object" || parsed === null) return undefined;
+
+	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+
 	return parsed as Record<string, unknown>;
 }
 
 /** The facts a verdict names as missing, or `undefined` when the reply is not that verdict. */
-function missingOf(reply: string): string[] | undefined {
+function missingOf(reply: string): Array<string> | undefined {
 	const parsed = readJsonObject(reply);
-	if (parsed === undefined) return undefined;
+
+	if (parsed === undefined) {return undefined;}
+
 	const { missing } = parsed;
-	if (!Array.isArray(missing)) return undefined;
+
+	if (!Array.isArray(missing)) {return undefined;}
+
 	return missing.flatMap((entry) => (typeof entry === "string" && entry.trim() !== "" ? [entry.trim()] : []));
 }
 
 /** Split `provider/id` the way pi's model pattern does, defaulting to opencode-go. */
 function modelRef(name: string): ModelRef {
 	const at = name.indexOf("/");
+
 	return at === -1 ? { provider: "opencode-go", id: name } : { provider: name.slice(0, at), id: name.slice(at + 1) };
 }
 
 /** The options the harness takes, with the model and judge it runs unless told otherwise. */
-function parseArgs(argv: readonly string[]): Options {
+function parseArgs(argv: ReadonlyArray<string>): Options {
 	const options: Options = {
 		model: "opencode-go/kimi-k3.1-pro",
 		judge: "opencode-go/deepseek-v4.1-flash",
 		verbose: false,
 		keep: false,
 	};
+
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
-		if (arg === "--model") options.model = argv[++index] ?? options.model;
-		else if (arg === "--judge") options.judge = argv[++index] ?? options.judge;
-		else if (arg === "--limit") options.limit = Number(argv[++index]);
-		else if (arg === "--verbose") options.verbose = true;
-		else if (arg === "--keep") options.keep = true;
+
+		if (arg === "--model") {options.model = argv[++index] ?? options.model;}
+		else if (arg === "--judge") {options.judge = argv[++index] ?? options.judge;}
+		else if (arg === "--limit") {options.limit = Number(argv[++index]);}
+		else if (arg === "--verbose") {options.verbose = true;}
+		else if (arg === "--keep") {options.keep = true;}
 		else if (arg === "--help" || arg === "-h") {
 			console.log("usage: npm run eval -- [--model provider/id] [--judge provider/id] [--limit n] [--verbose] [--keep]");
 			process.exit(0);
@@ -199,12 +215,14 @@ function parseArgs(argv: readonly string[]): Options {
 			throw new Error(`unknown option: ${arg}`);
 		}
 	}
+
 	return options;
 }
 
 /** The corpus, read from the file beside this script, with every field it needs. */
-function loadCases(): EvalCase[] {
+function loadCases(): Array<EvalCase> {
 	const text = readFileSync(join(root, "evals", "cases.jsonl"), "utf8");
+
 	return text
 		.split("\n")
 		.filter(Boolean)
@@ -215,9 +233,11 @@ function loadCases(): EvalCase[] {
 					throw new Error(`a case is missing its ${field}: ${JSON.stringify(entry)}`);
 				}
 			}
+
 			if (typeof entry.facts !== "object" || entry.facts === null || Object.keys(entry.facts).length === 0) {
 				throw new Error(`a case is missing its facts: ${JSON.stringify(entry)}`);
 			}
+
 			return entry;
 		});
 }
@@ -231,14 +251,19 @@ function piPackageRoot(): string {
 		.split(delimiter)
 		.map((directory) => join(directory, "pi"))
 		.find((path) => existsSync(path));
-	if (bin === undefined) throw new Error("pi is not on PATH");
+
+	if (bin === undefined) {throw new Error("pi is not on PATH");}
+
 	for (let directory = dirname(realpathSync(bin)); ; directory = dirname(directory)) {
 		const manifest = join(directory, "package.json");
+
 		if (existsSync(manifest)) {
 			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
-			if (name === "@earendil-works/pi-coding-agent") return directory;
+
+			if (name === "@earendil-works/pi-coding-agent") {return directory;}
 		}
-		if (dirname(directory) === directory) throw new Error(`the package that holds ${bin} is not on disk`);
+
+		if (dirname(directory) === directory) {throw new Error(`the package that holds ${bin} is not on disk`);}
 	}
 }
 
@@ -247,9 +272,10 @@ const loadSdk = async (): Promise<PiSdk> =>
 	(await import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href)) as PiSdk;
 
 /** One command, run in the workspace, failing the harness when it does not succeed. */
-function run(cwd: string, command: string, args: string[]): void {
+function run(cwd: string, command: string, args: Array<string>): void {
 	const result = spawnSync(command, args, { cwd, encoding: "utf8" });
-	if (result.status !== 0) throw new Error(`${command} ${args.join(" ")}: ${result.stderr || result.stdout}`);
+
+	if (result.status !== 0) {throw new Error(`${command} ${args.join(" ")}: ${result.stderr || result.stdout}`);}
 }
 
 /**
@@ -266,6 +292,7 @@ function prepareWorkspace(entry: EvalCase): Workspace {
 	run(dir, "git", ["-c", "user.name=Shaper Eval", "-c", "user.email=eval@example.com", "commit", "--allow-empty", "-qm", "fixture"]);
 	run(dir, "bd", ["init"]);
 	run(dir, "bd", ["remember", "--key", entry.id, entry.context]);
+
 	return { dir, agentDir };
 }
 
@@ -287,6 +314,7 @@ type Replay = {
  */
 async function openReplay(harness: Harness, workspace: Workspace): Promise<Replay> {
 	let editor = "";
+
 	const loader = new harness.sdk.DefaultResourceLoader({
 		cwd: workspace.dir,
 		agentDir: workspace.agentDir,
@@ -299,7 +327,9 @@ async function openReplay(harness: Harness, workspace: Workspace): Promise<Repla
 		noContextFiles: true,
 		systemPrompt: AGENT_SYSTEM_PROMPT,
 	});
+
 	await loader.reload();
+
 	const { session } = await harness.sdk.createAgentSession({
 		cwd: workspace.dir,
 		agentDir: workspace.agentDir,
@@ -313,6 +343,7 @@ async function openReplay(harness: Harness, workspace: Workspace): Promise<Repla
 		thinkingLevel: "low",
 		noTools: "all",
 	});
+
 	await session.bindExtensions({
 		uiContext: {
 			notify: () => {},
@@ -323,11 +354,13 @@ async function openReplay(harness: Harness, workspace: Workspace): Promise<Repla
 		},
 		mode: "tui",
 	});
+
 	return {
 		session,
 		takeEditor: () => {
 			const text = editor;
 			editor = "";
+
 			return text;
 		},
 	};
@@ -342,10 +375,15 @@ async function openReplay(harness: Harness, workspace: Workspace): Promise<Repla
 async function askAgent(replay: Replay, text: string): Promise<string> {
 	await replay.session.prompt(text);
 	const shaped = replay.takeEditor();
-	if (shaped !== "") await replay.session.prompt(shaped);
+
+	if (shaped !== "") {await replay.session.prompt(shaped);}
+
 	const reply = [...replay.session.messages].reverse().find((message) => message.role === "assistant");
-	if (reply === undefined) throw new Error("the session has no assistant message");
-	if (reply.stopReason === "error") throw new Error(`the main model failed: ${reply.errorMessage ?? "no message"}`);
+
+	if (reply === undefined) {throw new Error("the session has no assistant message");}
+
+	if (reply.stopReason === "error") {throw new Error(`the main model failed: ${reply.errorMessage ?? "no message"}`);}
+
 	return textOf(reply);
 }
 
@@ -361,7 +399,7 @@ function factsText(entry: EvalCase): string {
  * malformed verdict, not a correction: the harness stops rather than count a turn against a fact
  * the case never named.
  */
-async function judge(harness: Harness, entry: EvalCase, reply: string): Promise<string[]> {
+async function judge(harness: Harness, entry: EvalCase, reply: string): Promise<Array<string>> {
 	const answer = await harness.runtime.complete(
 		harness.judgeModel,
 		{
@@ -382,27 +420,36 @@ async function judge(harness: Harness, entry: EvalCase, reply: string): Promise<
 		// opencode's providers answer 400 MissingSessionID unless the request carries a session.
 		{ sessionId: randomUUID() },
 	);
+
 	const text = textOf(answer);
 	const missing = missingOf(text);
-	if (missing === undefined) throw new Error(`the judge's reply was not a missing-facts object: ${text}`);
+
+	if (missing === undefined) {throw new Error(`the judge's reply was not a missing-facts object: ${text}`);}
+
 	const names = missing.map((said) => {
 		const name = Object.keys(entry.facts).find((fact) => new RegExp(`^${fact}\\b`, "i").test(said));
-		if (name === undefined) throw new Error(`the judge named a fact the case does not have: ${said}`);
+
+		if (name === undefined) {throw new Error(`the judge named a fact the case does not have: ${said}`);}
+
 		return name;
 	});
+
 	return [...new Set(names)];
 }
 
 /** The correction the Boss would type: the missing facts in one message, so one turn supplies them all. */
-function correctionMessage(entry: EvalCase, missing: readonly string[]): string {
+function correctionMessage(entry: EvalCase, missing: ReadonlyArray<string>): string {
 	const facts = missing.map((name) => `${name} is ${entry.facts[name]}`);
+
 	return `The task also states these facts, so use them and answer again: ${facts.join("; ")}.`;
 }
 
 /** How many shapes one arm's Correction log holds, read from the log the Shaper wrote. */
 function shapeCount(dataDir: string): number {
 	const path = join(dataDir, "pi-shaper", "corrections.jsonl");
-	if (!existsSync(path)) return 0;
+
+	if (!existsSync(path)) {return 0;}
+
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -426,32 +473,45 @@ async function runArm(harness: Harness, workspace: Workspace, entry: EvalCase, a
 	const savedDataHome = process.env.XDG_DATA_HOME;
 	process.env.XDG_DATA_HOME = dataDir;
 	const replay = await openReplay(harness, workspace);
+
 	try {
 		let reply = await askAgent(replay, variant === "thin" ? entry.thin : entry.clear);
-		if (harness.options.verbose) console.error(`    reply: ${reply}`);
+
+		if (harness.options.verbose) {console.error(`    reply: ${reply}`);}
+
 		let turns = 0;
+
 		while (turns < MAX_CORRECTION_TURNS) {
 			const missing = await judge(harness, entry, reply);
-			if (missing.length === 0) break;
+
+			if (missing.length === 0) {break;}
+
 			turns += 1;
-			if (harness.options.verbose) console.error(`    missing: ${missing.join(", ")}`);
+
+			if (harness.options.verbose) {console.error(`    missing: ${missing.join(", ")}`);}
+
 			reply = await askAgent(replay, correctionMessage(entry, missing));
-			if (harness.options.verbose) console.error(`    reply: ${reply}`);
+
+			if (harness.options.verbose) {console.error(`    reply: ${reply}`);}
 		}
+
 		const shapes = shapeCount(dataDir);
+
 		if (harness.options.verbose) {
 			console.error(`    ${variant}/${shapingWord(shaping)}: ${turns} turns, ${shapes} shape(s)`);
 		}
+
 		return { turns, shapes, capped: turns === MAX_CORRECTION_TURNS };
 	} finally {
 		replay.session.dispose();
-		if (savedDataHome === undefined) delete process.env.XDG_DATA_HOME;
-		else process.env.XDG_DATA_HOME = savedDataHome;
+
+		if (savedDataHome === undefined) {delete process.env.XDG_DATA_HOME;}
+		else {process.env.XDG_DATA_HOME = savedDataHome;}
 	}
 }
 
 /** The mean of a list of numbers, or 0 for an empty list. */
-const mean = (values: readonly number[]): number =>
+const mean = (values: ReadonlyArray<number>): number =>
 	values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
 
 /** How a number is written in the report: two places, so a lift below one still reads. */
@@ -464,7 +524,7 @@ const armName = ({ variant, shaping }: Arm): string => `${variant}, shaping ${sh
 const meanTurns = (arm: Arm | undefined): number => mean(arm?.runs.map(({ turns }) => turns) ?? []);
 
 /** The report: every arm, then the one number the Bead asks for. */
-function report(arms: Arm[], caseCount: number, options: Options): void {
+function report(arms: Array<Arm>, caseCount: number, options: Options): void {
 	const thinOff = arms.find((arm) => arm.variant === "thin" && !arm.shaping);
 	const thinOn = arms.find((arm) => arm.variant === "thin" && arm.shaping);
 	const lift = meanTurns(thinOff) - meanTurns(thinOn);
@@ -473,16 +533,19 @@ function report(arms: Arm[], caseCount: number, options: Options): void {
 	);
 	console.log("");
 	console.log("  arm                    corrections/task   shapes");
+
 	for (const arm of arms) {
 		const shapedRuns = arm.runs.filter(({ shapes: count }) => count > 0).length;
 		console.log(
 			`  ${armName(arm).padEnd(22)} ${twoPlaces(meanTurns(arm)).padStart(16)}   ${shapedRuns}/${arm.runs.length}`,
 		);
 	}
+
 	console.log("");
 	console.log(`  prompts ${caseCount} · model ${options.model} · judge ${options.judge}`);
 	const capped = arms.flatMap(({ runs }) => runs).filter(({ capped }) => capped).length;
-	if (capped > 0) console.log(`  ${capped} arm(s) reached the ${MAX_CORRECTION_TURNS}-turn cap`);
+
+	if (capped > 0) {console.log(`  ${capped} arm(s) reached the ${MAX_CORRECTION_TURNS}-turn cap`);}
 }
 
 /** Run the corpus, arm by arm, and report the lift. */
@@ -490,37 +553,46 @@ async function main(): Promise<void> {
 	const options = parseArgs(process.argv.slice(2));
 	const cases = loadCases().slice(0, options.limit);
 	const sdk = await loadSdk();
+
 	const runtime = await sdk.ModelRuntime.create({
 		authPath: join(realAgentDir(), "auth.json"),
 		modelsPath: join(realAgentDir(), "models.json"),
 	});
+
 	const modelRefs = modelRef(options.model);
 	const judgeRef = modelRef(options.judge);
 	const model = runtime.getModel(modelRefs.provider, modelRefs.id);
 	const judgeModel = runtime.getModel(judgeRef.provider, judgeRef.id);
-	if (model === undefined) throw new Error(`the model ${options.model} is not in pi's catalogue`);
-	if (judgeModel === undefined) throw new Error(`the judge ${options.judge} is not in pi's catalogue`);
+
+	if (model === undefined) {throw new Error(`the model ${options.model} is not in pi's catalogue`);}
+
+	if (judgeModel === undefined) {throw new Error(`the judge ${options.judge} is not in pi's catalogue`);}
+
 	const harness: Harness = { sdk, runtime, model, judgeModel, options };
 
-	const arms: Arm[] = [
+	const arms: Array<Arm> = [
 		{ variant: "thin", shaping: false, runs: [] },
 		{ variant: "thin", shaping: true, runs: [] },
 		{ variant: "clear", shaping: false, runs: [] },
 		{ variant: "clear", shaping: true, runs: [] },
 	];
-	const workspaces: Workspace[] = [];
+
+	const workspaces: Array<Workspace> = [];
+
 	try {
 		for (const entry of cases) {
 			console.error(`case ${entry.id} (${entry.type})`);
 			const workspace = prepareWorkspace(entry);
 			workspaces.push(workspace);
+
 			for (const arm of arms) {
 				arm.runs.push(await runArm(harness, workspace, entry, arm));
 			}
 		}
+
 		report(arms, cases.length, options);
 	} finally {
-		if (!options.keep) for (const workspace of workspaces) rmSync(workspace.dir, { recursive: true, force: true });
+		if (!options.keep) {for (const workspace of workspaces) {rmSync(workspace.dir, { recursive: true, force: true });}}
 	}
 }
 

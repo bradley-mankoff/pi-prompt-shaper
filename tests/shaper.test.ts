@@ -25,10 +25,10 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 const extension = join(root, "extensions", "shaper.ts");
 const testProvider = join(root, "tests", "fixtures", "shaper-test-provider.ts");
 const scoutPi = join(root, "tests", "fixtures", "scout-pi.mjs");
@@ -178,6 +178,7 @@ const SCOUT_CONTEXT_INFER = JSON.stringify({ context: { scout: SCOUT_PLACE } });
 
 /** The model the staged definition names, so the scout's own definition decides the model it runs on. */
 const SCOUT_MODEL = "chain/scout";
+
 /** The tools the staged definition names, as the Boss's own scout does: the read tools and write. */
 const SCOUT_DEFINITION_TOOLS = "read, bash, grep, find, ls, write";
 
@@ -277,7 +278,7 @@ const ROUND_TITLE = "Shaper: one question round";
  */
 const roundText = (
 	budget: number,
-	asked: readonly { element: string; question: string; suggested: string }[],
+	asked: ReadonlyArray<{ element: string; question: string; suggested: string }>,
 ): string => `**Round 1**
 
 Answer yes to accept every suggestion, or answer by number, as Q1: no, ...
@@ -323,6 +324,7 @@ const NO_CONTEXT_NO_DONE_WHEN_CHECK = '{"goal":true,"context":false,"constraints
  */
 const DONE_WHEN_QUESTION = "What tells you the rename is finished?";
 const DONE_WHEN_SUGGESTION = "tests/queue.test.ts passes";
+
 const DONE_WHEN_ASK = JSON.stringify({
 	"done-when": { question: DONE_WHEN_QUESTION, suggested: DONE_WHEN_SUGGESTION },
 });
@@ -533,10 +535,10 @@ type Workspace = {
 };
 
 /** Every workspace this file made, removed once its tests are done. */
-const workspaces: Workspace[] = [];
+const workspaces: Array<Workspace> = [];
 
 after(() => {
-	for (const workspace of workspaces) rmSync(workspace.dir, { recursive: true, force: true });
+	for (const workspace of workspaces) {rmSync(workspace.dir, { recursive: true, force: true });}
 });
 
 /** A temporary Mac for one test. */
@@ -556,7 +558,9 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
 	// missing file stays a fault instead of answering the same as no call.
 	writeFileSync(log, "");
 	writeFileSync(scoutLog, "");
-	if (options.settings !== undefined) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));
+
+	if (options.settings !== undefined) {writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));}
+
 	const workspace = {
 		dir,
 		home,
@@ -571,7 +575,9 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
 		reshape: options.reshape,
 		answer: options.answer,
 	};
+
 	workspaces.push(workspace);
+
 	return workspace;
 }
 
@@ -580,7 +586,7 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
  * setup a test stages inside the workspace is part of what the test proves, so a failed command is
  * the test's fault, not a case to read.
  */
-function runInWorkspace(workspace: Workspace, command: string, args: string[]): void {
+function runInWorkspace(workspace: Workspace, command: string, args: Array<string>): void {
 	const result = spawnSync(command, args, { cwd: workspace.dir, encoding: "utf8" });
 	assert.equal(result.status, 0, `${command} ${args.join(" ")}: ${result.stderr}`);
 }
@@ -649,8 +655,10 @@ function scoutWorkspace(reply: string): Workspace {
 		infer: SCOUT_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	writeScoutAgent(workspace);
 	writeScoutProcess(workspace, reply);
+
 	return workspace;
 }
 
@@ -690,20 +698,23 @@ const piEnv = (workspace: Workspace): Record<string, string | undefined> => ({
  */
 function applyPiEnvironment(workspace: Workspace): () => void {
 	const saved = { ...process.env };
+
 	for (const [key, value] of Object.entries(piEnv(workspace))) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
+		if (value === undefined) {delete process.env[key];}
+		else {process.env[key] = value;}
 	}
+
 	return () => {
 		for (const key of Object.keys(process.env)) {
-			if (!(key in saved)) delete process.env[key];
+			if (!(key in saved)) {delete process.env[key];}
 		}
+
 		Object.assign(process.env, saved);
 	};
 }
 
 /** What pi's resource loader reports it loaded: the extensions, and any extension that failed to load. */
-type LoadedExtensions = { errors: unknown[]; extensions: { sourceInfo: { path: string } }[] };
+type LoadedExtensions = { errors: Array<unknown>; extensions: Array<{ sourceInfo: { path: string } }> };
 
 /** The slice of pi's SDK these tests use. */
 type PiSdk = {
@@ -718,7 +729,7 @@ type PiSdk = {
 
 /** The session operations the in-process tests use. */
 type SdkSession = {
-	prompt(text: string, options?: { images?: SdkImage[] }): Promise<void>;
+	prompt(text: string, options?: { images?: Array<SdkImage> }): Promise<void>;
 	bindExtensions(bindings: { uiContext: ExtensionUIContext; mode: "tui" }): Promise<void>;
 	extensionRunner: {
 		getShortcuts(keybindings: Record<string, unknown>): Map<string, { handler(ctx: unknown): void | Promise<void> }>;
@@ -756,19 +767,25 @@ function piPackageRoot(): string {
 		.split(delimiter)
 		.map((directory) => join(directory, "pi"))
 		.find((path) => existsSync(path));
-	if (bin === undefined) throw new Error("pi is not on PATH");
+
+	if (bin === undefined) {throw new Error("pi is not on PATH");}
+
 	for (let directory = dirname(realpathSync(bin)); ; directory = dirname(directory)) {
 		const manifest = join(directory, "package.json");
+
 		if (existsSync(manifest)) {
 			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
-			if (name === "@earendil-works/pi-coding-agent") return directory;
+
+			if (name === "@earendil-works/pi-coding-agent") {return directory;}
 		}
-		if (dirname(directory) === directory) throw new Error(`the package that holds ${bin} is not on disk`);
+
+		if (dirname(directory) === directory) {throw new Error(`the package that holds ${bin} is not on disk`);}
 	}
 }
 
 /** pi's SDK, loaded once from the installed package. */
 let piSdk: Promise<PiSdk> | undefined;
+
 const loadPiSdk = (): Promise<PiSdk> =>
 	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module) => module as PiSdk));
 
@@ -778,11 +795,11 @@ type Request = {
 	model: string;
 	kind: "main" | "check" | "infer" | "ask" | "reshape";
 	system: string;
-	messages: string[];
+	messages: Array<string>;
 };
 
 /** Every request the test provider wrote, in order. */
-function requests(workspace: Workspace): Request[] {
+function requests(workspace: Workspace): Array<Request> {
 	return readFileSync(workspace.log, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -790,7 +807,7 @@ function requests(workspace: Workspace): Request[] {
 }
 
 /** Every request the Shaper sent the session's model to check a prompt's standing elements. */
-function checkRequests(workspace: Workspace): Request[] {
+function checkRequests(workspace: Workspace): Array<Request> {
 	return requests(workspace).filter(({ kind }) => kind === "check");
 }
 
@@ -804,25 +821,25 @@ function answer(kind: "check" | "infer" | "reshape", reply: string): void {
 }
 
 /** Every request the Shaper sent the session's model to infer a prompt's missing standing elements. */
-function inferRequests(workspace: Workspace): Request[] {
+function inferRequests(workspace: Workspace): Array<Request> {
 	return requests(workspace).filter(({ kind }) => kind === "infer");
 }
 
 /** Every request the Shaper sent the session's model to reshape a prompt. */
-function reshapeRequests(workspace: Workspace): Request[] {
+function reshapeRequests(workspace: Workspace): Array<Request> {
 	return requests(workspace).filter(({ kind }) => kind === "reshape");
 }
 
 /** Every request the Shaper sent the session's model for the one question round. */
-function askRequests(workspace: Workspace): Request[] {
+function askRequests(workspace: Workspace): Array<Request> {
 	return requests(workspace).filter(({ kind }) => kind === "ask");
 }
 
 /** One call the Shaper made to the scout agent, as the scout's own process recorded it. */
-type ScoutCall = { cwd: string; args: string[] };
+type ScoutCall = { cwd: string; args: Array<string> };
 
 /** Every call the Shaper made to the scout agent, in order. */
-function scoutCalls(workspace: Workspace): ScoutCall[] {
+function scoutCalls(workspace: Workspace): Array<ScoutCall> {
 	return readFileSync(workspace.scoutLog, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -832,11 +849,12 @@ function scoutCalls(workspace: Workspace): ScoutCall[] {
 /** The value one flag of a call carries, or undefined when the call has no such flag. */
 function flagValue(call: ScoutCall, flag: string): string | undefined {
 	const index = call.args.indexOf(flag);
+
 	return index === -1 ? undefined : call.args[index + 1];
 }
 
 /** Every request the session's own model answered for the prompt itself, not for the Shaper's calls. */
-function mainRequests(workspace: Workspace): Request[] {
+function mainRequests(workspace: Workspace): Array<Request> {
 	return requests(workspace).filter(({ kind }) => kind === "main");
 }
 
@@ -864,7 +882,7 @@ type ShapeRecord = {
 	durationMs: number;
 	outcome: "shaped" | "kept" | "reverted" | "edited";
 	shaped: string;
-	elements: LoggedElement[];
+	elements: Array<LoggedElement>;
 	repoPath: string;
 	remote: string;
 	commit: string;
@@ -874,7 +892,7 @@ type ShapeRecord = {
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-shaper", "corrections.jsonl");
 
 /** Every record in the Shaper's Correction log, in the order it was written. */
-function correctionRecords(path: string): ShapeRecord[] {
+function correctionRecords(path: string): Array<ShapeRecord> {
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -891,14 +909,14 @@ type Notice = { message: string; type?: "info" | "warning" | "error" };
 type RoundReading = { title: string; text: string };
 
 /** What one in-process session leaves a test to read: the notices and rounds it showed, and what pi loaded. */
-type SessionReadings = { notices: Notice[]; rounds: RoundReading[]; loaded: LoadedExtensions };
+type SessionReadings = { notices: Array<Notice>; rounds: Array<RoundReading>; loaded: LoadedExtensions };
 
 /**
  * A real pi session that loads the package, with the Boss's screen standing in at the UI edge, kept
  * open for a test's steps: typing, pressing a key, and reading the editor the Boss would see.
  */
 type OpenSession = SessionReadings & {
-	prompt(text: string, images?: SdkImage[]): Promise<void>;
+	prompt(text: string, images?: Array<SdkImage>): Promise<void>;
 	editorText(): string;
 	press(key: string): Promise<void>;
 	dispose(): void;
@@ -911,9 +929,10 @@ type OpenSession = SessionReadings & {
  * restores the environment.
  */
 async function openSession(workspace: Workspace): Promise<OpenSession> {
-	const notices: Notice[] = [];
-	const rounds: RoundReading[] = [];
+	const notices: Array<Notice> = [];
+	const rounds: Array<RoundReading> = [];
 	let editor = "";
+
 	// pi types the whole UI port; only the calls the Shaper uses are implemented, so the cast avoids
 	// a stand-in full of no-ops. The notices, the rounds and the editor text are what the Boss reads.
 	const ui = {
@@ -925,12 +944,16 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 		// that gives no answer dismisses the dialog, as the Boss does with escape.
 		editor: async (title: string, prefill = "") => {
 			rounds.push({ title, text: prefill });
+
 			return workspace.answer === undefined ? undefined : `${prefill} ${workspace.answer}`;
 		},
 	} as unknown as ExtensionUIContext;
+
 	const restore = applyPiEnvironment(workspace);
+
 	try {
 		const sdk = await loadPiSdk();
+
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: workspace.dir,
 			agentDir: workspace.agentDir,
@@ -943,8 +966,10 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 			// notes stay on, because AGENTS.md in the workspace is one of the sources a fill reads.
 			noContextFiles: false,
 		});
+
 		await loader.reload();
 		const loaded = loader.getExtensions();
+
 		const { session } = await sdk.createAgentSession({
 			cwd: workspace.dir,
 			agentDir: workspace.agentDir,
@@ -953,12 +978,14 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 			sessionManager: sdk.SessionManager.inMemory(workspace.dir),
 			settingsManager: sdk.SettingsManager.create(workspace.dir, workspace.agentDir),
 		});
+
 		try {
 			await session.bindExtensions({ uiContext: ui, mode: "tui" });
 		} catch (error) {
 			session.dispose();
 			throw error;
 		}
+
 		return {
 			notices,
 			rounds,
@@ -967,6 +994,7 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 			// setEditorText call puts the shaped text back before the prompt returns handled.
 			prompt: (text, images) => {
 				editor = "";
+
 				return session.prompt(text, { images });
 			},
 			editorText: () => editor,
@@ -974,7 +1002,9 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 			// own context for the session.
 			press: async (key) => {
 				const shortcut = session.extensionRunner.getShortcuts({}).get(key);
-				if (shortcut === undefined) throw new Error(`no extension registered the ${key} shortcut`);
+
+				if (shortcut === undefined) {throw new Error(`no extension registered the ${key} shortcut`);}
+
 				await shortcut.handler(session.extensionRunner.createContext());
 			},
 			dispose: () => {
@@ -991,10 +1021,12 @@ async function openSession(workspace: Workspace): Promise<OpenSession> {
 /** Wait until the Shaper leaves `text` in the editor, and fail the test after a few seconds if it does not. */
 async function waitForEditor(session: OpenSession, text: string): Promise<void> {
 	const deadline = Date.now() + 5000;
+
 	while (session.editorText() !== text) {
 		if (Date.now() > deadline) {
 			throw new Error(`the editor never held the shape: ${JSON.stringify(session.editorText())}`);
 		}
+
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 }
@@ -1002,6 +1034,7 @@ async function waitForEditor(session: OpenSession, text: string): Promise<void> 
 /** Run a test's steps against one open session, and dispose it whichever way they end. */
 async function withSession<T>(workspace: Workspace, run: (session: OpenSession) => Promise<T>): Promise<T> {
 	const session = await openSession(workspace);
+
 	try {
 		return await run(session);
 	} finally {
@@ -1017,6 +1050,7 @@ async function withSession<T>(workspace: Workspace, run: (session: OpenSession) 
 async function promptInSession(workspace: Workspace, text: string): Promise<SessionReadings> {
 	return withSession(workspace, async (session) => {
 		await session.prompt(text);
+
 		return { notices: session.notices, rounds: session.rounds, loaded: session.loaded };
 	});
 }
@@ -1066,6 +1100,7 @@ test("a thin prompt engages the Shaper, which reports each standing element as p
 		settings: SHAPING_ON,
 		check: '{"goal":true,"context":false,"constraints":false,"done-when":false}',
 	});
+
 	const { notices } = await promptInSession(workspace, THIN);
 	assert.deepEqual(
 		notices.map(({ message }) => message),
@@ -1096,6 +1131,7 @@ test("a prompt missing its goal reports the goal missing and the other standing 
 		settings: SHAPING_ON,
 		check: '{"goal":false,"context":true,"constraints":true,"done-when":true}',
 	});
+
 	const { notices } = await promptInSession(workspace, NO_GOAL);
 	assert.deepEqual(
 		notices.map(({ message }) => message),
@@ -1108,6 +1144,7 @@ test("a prompt missing its context reports the context marked for a question and
 		settings: SHAPING_ON,
 		check: '{"goal":true,"context":false,"constraints":true,"done-when":true}',
 	});
+
 	const { notices } = await promptInSession(workspace, NO_CONTEXT);
 	assert.deepEqual(
 		notices.map(({ message }) => message),
@@ -1120,6 +1157,7 @@ test("a prompt missing its constraints reports the constraints missing and the o
 		settings: SHAPING_ON,
 		check: '{"goal":true,"context":true,"constraints":false,"done-when":true}',
 	});
+
 	const { notices } = await promptInSession(workspace, NO_CONSTRAINTS);
 	assert.deepEqual(
 		notices.map(({ message }) => message),
@@ -1132,6 +1170,7 @@ test("a prompt missing its done-when reports the done-when missing and the other
 		settings: SHAPING_ON,
 		check: '{"goal":true,"context":true,"constraints":true,"done-when":false}',
 	});
+
 	const { notices } = await promptInSession(workspace, NO_DONE_WHEN);
 	assert.deepEqual(
 		notices.map(({ message }) => message),
@@ -1144,11 +1183,13 @@ test("the Shaper asks the session's own model about every standing element, read
 		settings: SHAPING_ON,
 		check: '{"goal":true,"context":false,"constraints":false,"done-when":false}',
 	});
+
 	await promptInSession(workspace, THIN);
 	const [check, ...extra] = checkRequests(workspace);
 	assert.equal(extra.length, 0, "the Shaper checked the prompt once");
 	assert.equal(check.model, "main", "the check runs on the session's own model");
 	assert.equal(check.messages.at(-1), THIN, "the check read the prompt the Boss typed");
+
 	for (const element of STANDING_ELEMENTS) {
 		assert.ok(check.system.includes(`${element}:`), `the check asks about the standing element ${element}`);
 	}
@@ -1182,9 +1223,11 @@ test("the Shaper asks for a reshape from the session's own model, with the Boss'
 		assert.equal(extra.length, 0, "the Shaper asked for one reshape");
 		assert.equal(call.model, "main", "the reshape runs on the session's own model");
 		assert.equal(call.messages.at(-1), SHORT_COMPLETE, "the reshape read the prompt the Boss typed");
+
 		for (const element of STANDING_ELEMENTS) {
 			assert.ok(call.system.includes(`${element}:`), `the reshape asks about the standing element ${element}`);
 		}
+
 		assert.ok(call.system.includes("add no requirement"), "the reshape is told to invent nothing the Boss did not name");
 		assert.ok(call.system.includes("at most 57 words"), "the reshape is told the cap: three times the prompt's 19 words");
 	});
@@ -1294,6 +1337,7 @@ test("the record names each filled element's source and the words that filled it
 		infer: SESSION_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(EARLIER_TURN);
 		answer("check", NO_CONTEXT_CHECK);
@@ -1374,6 +1418,7 @@ test("a prompt that never reaches the editor writes no Correction log record", a
 		check: NO_CONTEXT_CHECK,
 		reshape: NO_CONTEXT_FIELDS,
 	});
+
 	await promptInSession(workspace, NO_CONTEXT);
 	assert.equal(existsSync(correctionLog(workspace)), false, "a prompt with a gap is reported, not logged as shaped");
 });
@@ -1422,6 +1467,7 @@ test("a short prompt that leaves a standing element missing is reported, not res
 		check: '{"goal":true,"context":false,"constraints":true,"done-when":true}',
 		reshape: NO_CONTEXT_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(NO_CONTEXT);
 		assert.equal(session.editorText(), "", "nothing is put in the editor");
@@ -1464,6 +1510,7 @@ test("a gap the session already fills is inferred from the conversation, and the
 		infer: SESSION_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(EARLIER_TURN);
 		// The Boss has said where he is working, so the next prompt is the thin one: its check reports the
@@ -1493,6 +1540,7 @@ test("a gap the project's notes already fill is inferred from them, and the shap
 		infer: NOTES_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	writeNotes(workspace, NOTES_FACT);
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT);
@@ -1516,6 +1564,7 @@ test("a gap the branch already fills is inferred from it, and the shaped prompt 
 		infer: BRANCH_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	initRepo(workspace, BRANCH);
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT);
@@ -1534,6 +1583,7 @@ test("a gap the project's Beads already fill is inferred from them, and the shap
 		infer: BEAD_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	writeBead(workspace, BEAD_KEY, BEAD_FACT);
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT);
@@ -1552,6 +1602,7 @@ test("an inference drawn only from pi's own briefing words is refused, and the g
 		infer: BRIEFING_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT);
 		assert.equal(session.editorText(), "", "nothing is put in the editor, so no invented words reach the Boss");
@@ -1569,6 +1620,7 @@ test("an inference made of a piece of a word the session said is refused, and th
 		infer: SHORT_PATH_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(EARLIER_TURN);
 		answer("check", NO_CONTEXT_CHECK);
@@ -1633,6 +1685,7 @@ test("a scout definition that names no tools is asked with the read tools only, 
 		infer: SCOUT_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	writeScoutAgent(workspace, "");
 	writeScoutProcess(workspace, SCOUT_CONTEXT_FILL);
 	await withSession(workspace, async (session) => {
@@ -1710,6 +1763,7 @@ test("a scout that finds nothing hands its gap to the round, and the Boss's answ
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 		answer: BOSS_CONTEXT_ANSWER,
 	});
+
 	writeScoutAgent(workspace);
 	writeScoutProcess(workspace, SCOUT_NOT_FOUND);
 	await withSession(workspace, async (session) => {
@@ -1760,6 +1814,7 @@ test("with no scout agent to ask, a placeable gap stays marked for the scout and
 		infer: SCOUT_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	// A pi that answers if it runs at all: the log stays empty only if the Shaper never starts a scout.
 	writeScoutProcess(workspace, SCOUT_CONTEXT_FILL);
 	await withSession(workspace, async (session) => {
@@ -1795,6 +1850,7 @@ test("an inference the session's words do not carry is never filled, and the gap
 		infer: INVENTED_CONTEXT_INFER,
 		reshape: NO_CONTEXT_SHAPE_FIELDS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT);
 		assert.equal(session.editorText(), "", "nothing is put in the editor, so no invented words reach the Boss");
@@ -1851,6 +1907,7 @@ test("the round asks only the element neither the session nor the scout could an
 		infer: NOTES_CONTEXT_INFER,
 		ask: DONE_WHEN_ASK,
 	});
+
 	writeNotes(workspace, NOTES_FACT);
 	const { rounds } = await promptInSession(workspace, SHORT_NO_CONTEXT_NO_DONE_WHEN);
 	assert.deepEqual(
@@ -1869,6 +1926,7 @@ test("answering yes accepts every suggestion, and the shaped prompt comes back w
 		reshape: NO_CONTEXT_NO_DONE_WHEN_FIELDS,
 		answer: "yes",
 	});
+
 	writeNotes(workspace, NOTES_FACT);
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
@@ -1895,6 +1953,7 @@ test("an answer in the Boss's own words that runs past the shape's room is left 
 		reshape: NO_CONTEXT_NO_DONE_WHEN_FIELDS,
 		answer: OVER_LONG_ANSWER,
 	});
+
 	writeNotes(workspace, NOTES_FACT);
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
@@ -1926,6 +1985,7 @@ test("answers to both questions that run past the room are named together, and b
 		reshape: NO_CONTEXT_NO_DONE_WHEN_FIELDS,
 		answer: OVER_LONG_NUMBERED_ANSWERS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
 		assert.deepEqual(
@@ -1945,6 +2005,7 @@ test("an answer given by question number fills that element with the Boss's word
 		reshape: NO_CONTEXT_NO_DONE_WHEN_FIELDS,
 		answer: TWO_NUMBERED_ANSWERS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
 		assert.equal(
@@ -1968,6 +2029,7 @@ test("an answer that declines the suggestion keeps the Boss's words without the 
 		reshape: NO_DONE_WHEN_FIELDS,
 		answer: `Q1: no, ${BOSS_DONE_WHEN_ANSWER}`,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_DONE_WHEN);
 		assert.equal(
@@ -1986,6 +2048,7 @@ test("a bare no to a round of one question fills nothing, and the prompt goes on
 		reshape: NO_DONE_WHEN_FIELDS,
 		answer: "no",
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_DONE_WHEN);
 		assert.deepEqual(
@@ -2016,6 +2079,7 @@ test("answers typed on one line each fill their own element", async () => {
 		reshape: NO_CONTEXT_NO_DONE_WHEN_FIELDS,
 		answer: ONE_LINE_ANSWERS,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
 		assert.equal(
@@ -2034,6 +2098,7 @@ test("a round of one question may be answered in the Boss's words without its nu
 		reshape: NO_DONE_WHEN_FIELDS,
 		answer: BOSS_DONE_WHEN_ANSWER,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_DONE_WHEN);
 		assert.equal(
@@ -2050,6 +2115,7 @@ test("a round the Boss dismisses leaves its questions open, and the prompt goes 
 		check: NO_CONTEXT_NO_DONE_WHEN_CHECK,
 		ask: TWO_QUESTION_ASK,
 	});
+
 	await withSession(workspace, async (session) => {
 		await session.prompt(SHORT_NO_CONTEXT_NO_DONE_WHEN);
 		assert.deepEqual(
@@ -2081,6 +2147,7 @@ test("the round is asked of the session's own model once, with the facts the ses
 		check: NO_CONTEXT_CHECK,
 		ask: CONTEXT_ASK,
 	});
+
 	initRepo(workspace, BRANCH);
 	writeNotes(workspace, NOTES_FACT);
 	await promptInSession(workspace, SHORT_NO_CONTEXT);
