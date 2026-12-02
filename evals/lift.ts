@@ -34,6 +34,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 
 /** The package root, so the session loads this repo's extension. */
 const root = join(import.meta.dirname, "..");
@@ -95,27 +96,75 @@ type Options = {
 /** One temporary Mac for a case: a git repo, a Beads memory, and an agent folder with no scout. */
 type Workspace = { dir: string; agentDir: string };
 
+/** A model handle the runtime returned; the harness passes it back, never inspects it. */
+type PiModel = { readonly __brand: "PiModel" };
+
+/** The options ModelRuntime.create takes in this harness. */
+type ModelRuntimeOptions = { authPath?: string; modelsPath?: string };
+
+/** The options the replay's resource loader takes in this harness. */
+type ResourceLoaderOptions = {
+	cwd: string;
+	agentDir: string;
+	additionalExtensionPaths: Array<string>;
+	noSkills: boolean;
+	noPromptTemplates: boolean;
+	noThemes: boolean;
+	noContextFiles: boolean;
+	systemPrompt: string;
+};
+
+/** A resource loader handle the harness passes to the session, never inspected. */
+type PiResourceLoader = object;
+
+/** A session-manager handle the harness passes to the session, never inspected. */
+type PiSessionManager = object;
+
+/** A settings-manager handle the harness passes to the session, never inspected. */
+type PiSettingsManager = object;
+
+/** The options createAgentSession takes in this harness. */
+type AgentSessionOptions = {
+	cwd: string;
+	agentDir: string;
+	model: PiModel;
+	modelRuntime: PiRuntime;
+	resourceLoader: PiResourceLoader;
+	sessionManager: PiSessionManager;
+	settingsManager: PiSettingsManager;
+	thinkingLevel: string;
+	noTools: string;
+};
+
 /** The slice of pi's SDK the harness uses. */
 type PiSdk = {
-	ModelRuntime: { create(options?: Record<string, unknown>): Promise<PiRuntime> };
-	DefaultResourceLoader: new (options: Record<string, unknown>) => { reload(): Promise<void> };
-	createAgentSession(options: Record<string, unknown>): Promise<{ session: PiSession }>;
-	SessionManager: { inMemory(cwd: string): unknown };
-	SettingsManager: { create(cwd: string, agentDir: string): unknown };
+	ModelRuntime: { create(options?: ModelRuntimeOptions): Promise<PiRuntime> };
+	DefaultResourceLoader: new (options: ResourceLoaderOptions) => { reload(): Promise<void> };
+	createAgentSession(options: AgentSessionOptions): Promise<{ session: PiSession }>;
+	SessionManager: { inMemory(cwd: string): PiSessionManager };
+	SettingsManager: { create(cwd: string, agentDir: string): PiSettingsManager };
 };
+
+/** One fact the judge names, as the judge request carries it. */
+type JudgeMessageContent = { type: string; text: string };
+
+/** One message the judge request carries. */
+type JudgeMessage = { role: string; content: Array<JudgeMessageContent>; timestamp: number };
+
+/** The request the judge call carries. */
+type JudgeContext = { systemPrompt: string; messages: Array<JudgeMessage> };
+
+/** The options the judge call carries. */
+type CompleteOptions = { sessionId?: string };
 
 /** The model runtime, which resolves credentials and makes the judge's call. */
 type PiRuntime = {
-	getModel(provider: string, id: string): Record<string, unknown> | undefined;
-	complete(
-		model: Record<string, unknown>,
-		context: Record<string, unknown>,
-		options?: { sessionId?: string },
-	): Promise<PiMessage>;
+	getModel(provider: string, id: string): PiModel | undefined;
+	complete(model: PiModel, context: JudgeContext, options?: CompleteOptions): Promise<PiMessage>;
 };
 
 /** One message the session or a model call carries. */
-type PiMessage = { role?: string; content?: unknown; stopReason?: string; errorMessage?: string };
+type PiMessage = { role?: string; content?: JsonValue; stopReason?: string; errorMessage?: string };
 
 /** The session operations the replay uses. */
 type PiSession = {
@@ -129,10 +178,37 @@ type PiSession = {
 type Harness = {
 	sdk: PiSdk;
 	runtime: PiRuntime;
-	model: Record<string, unknown>;
-	judgeModel: Record<string, unknown>;
+	model: PiModel;
+	judgeModel: PiModel;
 	options: Options;
 };
+
+/**
+ * Whether an outside value is a JSON object. The one parse step at each boundary where outside
+ * JSON enters (a case line, a judge reply, a Correction log record, a manifest read): callers
+ * branch on the domain value instead of narrowing the representation.
+ */
+function isRecord(value: unknown): value is JsonObject {
+	if (Array.isArray(value)) {
+		return false;
+	}
+
+	return Object(value) === value;
+}
+
+/** Whether an outside value is a string. Callers branch on the domain value. */
+function isStringValue(value: JsonValue | undefined): value is string {
+	return String(value) === value;
+}
+
+/**
+ * Whether an outside value is a JSON array. The one parse step where an outside list enters
+ * (the judge's missing list): callers branch on the domain value instead of narrowing the
+ * representation.
+ */
+function isJsonArray(value: JsonValue | undefined): value is ReadonlyArray<JsonValue> {
+	return Array.isArray(value);
+}
 
 /** The text a message carries: its string content, or the text parts of its content. */
 function textOf(message: PiMessage | undefined): string {
@@ -140,23 +216,21 @@ function textOf(message: PiMessage | undefined): string {
 
 	const { content } = message;
 
-	if (typeof content === "string") {return content;}
+	if (isStringValue(content)) {return content;}
 
-	if (!Array.isArray(content)) {return "";}
+	if (!isJsonArray(content)) {return "";}
 
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) {return [];}
+			if (!isRecord(part)) {return [];}
 
-			const { type, text } = part as { type?: unknown; text?: unknown };
-
-			return type === "text" && typeof text === "string" ? [text] : [];
+			return part["type"] === "text" && isStringValue(part["text"]) ? [part["text"]] : [];
 		})
 		.join("");
 }
 
 /** The one JSON object a reply carries, or `undefined` when it is not one. A fence is unwrapped first. */
-function readJsonObject(reply: string): Record<string, unknown> | undefined {
+function readJsonObject(reply: string): JsonObject | undefined {
 	const text = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 	let parsed: unknown;
 
@@ -166,9 +240,9 @@ function readJsonObject(reply: string): Record<string, unknown> | undefined {
 		return undefined;
 	}
 
-	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+	if (!isRecord(parsed)) {return undefined;}
 
-	return parsed as Record<string, unknown>;
+	return parsed;
 }
 
 /** The facts a verdict names as missing, or `undefined` when the reply is not that verdict. */
@@ -179,9 +253,9 @@ function missingOf(reply: string): Array<string> | undefined {
 
 	const { missing } = parsed;
 
-	if (!Array.isArray(missing)) {return undefined;}
+	if (!isJsonArray(missing)) {return undefined;}
 
-	return missing.flatMap((entry) => (typeof entry === "string" && entry.trim() !== "" ? [entry.trim()] : []));
+	return missing.flatMap((entry) => (isStringValue(entry) && entry.trim() !== "" ? [entry.trim()] : []));
 }
 
 /** Split `provider/id` the way pi's model pattern does, defaulting to opencode-go. */
@@ -219,6 +293,51 @@ function parseArgs(argv: ReadonlyArray<string>): Options {
 	return options;
 }
 
+/** One case line, parsed into the named type where it is read. */
+function parseCaseLine(line: string): EvalCase {
+	const parsed: unknown = JSON.parse(line);
+
+	if (!isRecord(parsed)) {
+		throw new Error(`a case is not a JSON object: ${line}`);
+	}
+
+	const readField = (field: string): string => {
+		const value = parsed[field];
+
+		if (!isStringValue(value) || value.trim() === "") {
+			throw new Error(`a case is missing its ${field}: ${JSON.stringify(parsed)}`);
+		}
+
+		return value;
+	};
+
+	const factsValue = parsed["facts"];
+
+	if (!isRecord(factsValue) || Object.keys(factsValue).length === 0) {
+		throw new Error(`a case is missing its facts: ${JSON.stringify(parsed)}`);
+	}
+
+	const facts: Record<string, string> = {};
+
+	for (const [name, value] of Object.entries(factsValue)) {
+		if (!isStringValue(value)) {
+			throw new Error(`a case is missing its facts: ${JSON.stringify(parsed)}`);
+		}
+
+		facts[name] = value;
+	}
+
+	return {
+		id: readField("id"),
+		type: readField("type"),
+		thin: readField("thin"),
+		clear: readField("clear"),
+		context: readField("context"),
+		branch: readField("branch"),
+		facts,
+	};
+}
+
 /** The corpus, read from the file beside this script, with every field it needs. */
 function loadCases(): Array<EvalCase> {
 	const text = readFileSync(join(root, "evals", "cases.jsonl"), "utf8");
@@ -226,24 +345,22 @@ function loadCases(): Array<EvalCase> {
 	return text
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as EvalCase)
-		.map((entry) => {
-			for (const field of ["id", "type", "thin", "clear", "context", "branch"] as const) {
-				if (typeof entry[field] !== "string" || entry[field].trim() === "") {
-					throw new Error(`a case is missing its ${field}: ${JSON.stringify(entry)}`);
-				}
-			}
-
-			if (typeof entry.facts !== "object" || entry.facts === null || Object.keys(entry.facts).length === 0) {
-				throw new Error(`a case is missing its facts: ${JSON.stringify(entry)}`);
-			}
-
-			return entry;
-		});
+		.map((line) => parseCaseLine(line));
 }
 
 /** The PATH the harness started with, so the installed pi is found past any stand-in on PATH. */
 const startupPath = process.env.PATH ?? "";
+
+/** The package name the manifest names, or `undefined` when it names none. */
+function manifestName(path: string): string | undefined {
+	const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+
+	if (!isRecord(parsed)) {return undefined;}
+
+	const name = parsed["name"];
+
+	return isStringValue(name) ? name : undefined;
+}
 
 /** The installed pi package, found from the `pi` binary on PATH, so the harness uses the same pi as the CLI. */
 function piPackageRoot(): string {
@@ -258,18 +375,32 @@ function piPackageRoot(): string {
 		const manifest = join(directory, "package.json");
 
 		if (existsSync(manifest)) {
-			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
-
-			if (name === "@earendil-works/pi-coding-agent") {return directory;}
+			if (manifestName(manifest) === "@earendil-works/pi-coding-agent") {return directory;}
 		}
 
 		if (dirname(directory) === directory) {throw new Error(`the package that holds ${bin} is not on disk`);}
 	}
 }
 
+/** Whether the loaded module exports the SDK surface the harness calls. Presence is checked; the calls themselves are the SDK's own contract. */
+function isPiSdk(value: unknown): value is PiSdk {
+	if (!isRecord(value)) {return false;}
+
+	for (const member of ["ModelRuntime", "DefaultResourceLoader", "createAgentSession", "SessionManager", "SettingsManager"] as const) {
+		if (!isRecord(value[member])) {return false;}
+	}
+
+	return true;
+}
+
 /** pi's SDK, loaded once from the installed package. */
-const loadSdk = async (): Promise<PiSdk> =>
-	(await import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href)) as PiSdk;
+const loadSdk = async (): Promise<PiSdk> => {
+	const module: unknown = await import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href);
+
+	if (!isPiSdk(module)) {throw new Error("the installed pi SDK did not export its surface");}
+
+	return module;
+};
 
 /** One command, run in the workspace, failing the harness when it does not succeed. */
 function run(cwd: string, command: string, args: Array<string>): void {
@@ -444,6 +575,15 @@ function correctionMessage(entry: EvalCase, missing: ReadonlyArray<string>): str
 	return `The task also states these facts, so use them and answer again: ${facts.join("; ")}.`;
 }
 
+/** Whether one Correction log line records a shape the Boss kept. Invalid JSON throws, as before. */
+function isShapedLine(line: string): boolean {
+	const parsed: unknown = JSON.parse(line);
+
+	if (!isRecord(parsed)) {return false;}
+
+	return parsed["outcome"] === "shaped";
+}
+
 /** How many shapes one arm's Correction log holds, read from the log the Shaper wrote. */
 function shapeCount(dataDir: string): number {
 	const path = join(dataDir, "pi-shaper", "corrections.jsonl");
@@ -452,9 +592,7 @@ function shapeCount(dataDir: string): number {
 
 	return readFileSync(path, "utf8")
 		.split("\n")
-		.filter(Boolean)
-		.map((line) => JSON.parse(line) as { outcome?: string })
-		.filter(({ outcome }) => outcome === "shaped").length;
+		.filter((line) => line !== "" && isShapedLine(line)).length;
 }
 
 /** The word the report and an arm's folder give to whether shaping is on, so they cannot disagree. */
