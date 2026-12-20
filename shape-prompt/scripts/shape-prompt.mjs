@@ -6,12 +6,18 @@
  * Its shape file and use log live outside every repo, under the user's data folder
  * (`XDG_DATA_HOME` when set, else `~/.local/share`), in `pi-prompt-shaper`: the shape files in
  * `shapes/`, and the use log as `use-log.jsonl` beside that folder.
+ *
+ * start also opens the shape file in the viewer, the herdr-click-open plugin's opener run as a
+ * Ctrl-click on the shape file's file:// link would run it, in the agent's own herdr pane. It prints
+ * the shape file's path and whether the viewer opened; when it did not, the skill prints the shaped
+ * prompt in the chat instead. Writing the shape file and the use log never depends on the viewer.
  */
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const USAGE = `usage:
@@ -29,6 +35,11 @@ function errorMessage(error) {
  */
 function isStringValue(value) {
 	return String(value) === value;
+}
+
+/** Whether a decoded JSON value is a JSON object, not a scalar or a list. */
+function isObjectValue(value) {
+	return !Array.isArray(value) && Object(value) === value;
 }
 
 /** The data folder's paths: the shape files' folder and the use log beside it. */
@@ -96,7 +107,7 @@ async function appendRecord(log, record) {
 	}
 }
 
-/** Write the shaped prompt to a new shape file, print its path, and log the use. */
+/** Write the shaped prompt to a new shape file, print its path, log the use, and open the viewer. */
 async function start(rough, shaped) {
 	const paths = dataPaths();
 	const folder = process.cwd();
@@ -127,6 +138,108 @@ async function start(rough, shaped) {
 		shapedPrompt: shaped,
 		shapeFile,
 	});
+
+	process.stdout.write(`${openViewer(shapeFile)}\n`);
+}
+
+/** herdr's command: the one the environment names, else the one on PATH. */
+function herdrCommand() {
+	return process.env.HERDR_BIN_PATH || "herdr";
+}
+
+/**
+ * The plugins herdr lists, as `plugin list --json` decodes them, or null when herdr cannot be run
+ * or its answer is not a plugin list.
+ */
+function herdrPluginList() {
+	let answer;
+
+	try {
+		answer = execFileSync(herdrCommand(), ["plugin", "list", "--json"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	} catch {
+		return null;
+	}
+
+	let listed;
+
+	try {
+		listed = JSON.parse(answer);
+	} catch {
+		return null;
+	}
+
+	const plugins = isObjectValue(listed) && isObjectValue(listed.result) ? listed.result.plugins : null;
+
+	return Array.isArray(plugins) ? plugins : null;
+}
+
+/**
+ * The click-open opener as herdr's plugin list describes it: the command of the plugin's open
+ * action and the plugin's folder, or the reason there is none. The folder comes from the list, so
+ * an installed plugin is found wherever it is installed.
+ */
+function clickOpenOpener() {
+	const plugins = herdrPluginList();
+
+	if (plugins === null) {return { reason: "herdr's plugin list could not be read" };}
+
+	const plugin = plugins.find((entry) => isObjectValue(entry) && entry.plugin_id === "click-open" && entry.enabled === true);
+
+	if (plugin === undefined) {return { reason: "the click-open plugin is not installed" };}
+
+	const actions = Array.isArray(plugin.actions) ? plugin.actions : [];
+	const action = actions.find((entry) => isObjectValue(entry) && entry.id === "open");
+	const command = action === undefined ? null : action.command;
+
+	if (
+		!isStringValue(plugin.plugin_root) ||
+		!Array.isArray(command) ||
+		command.length === 0 ||
+		!command.every(isStringValue)
+	) {
+		return { reason: "the click-open plugin's open action is missing" };
+	}
+
+	return { command, root: plugin.plugin_root };
+}
+
+/**
+ * Open the shape file in the viewer, as a Ctrl-click on its file:// link would: the click-open
+ * opener, handed the link and the agent's own pane. Answers the line start prints after the path,
+ * saying whether it opened and why not when it did not. It never throws: the shape file and the
+ * use log are already written, and the skill can print the shaped prompt in the chat instead.
+ */
+function openViewer(shapeFile) {
+	const pane = process.env.HERDR_PANE_ID;
+
+	if (!pane) {return "viewer: did not open: this session is not in a herdr pane";}
+
+	const opener = clickOpenOpener();
+
+	if ("reason" in opener) {return `viewer: did not open: ${opener.reason}`;}
+
+	try {
+		execFileSync(opener.command[0], opener.command.slice(1), {
+			cwd: opener.root,
+			env: {
+				...process.env,
+				HERDR_PANE_ID: pane,
+				HERDR_PLUGIN_ID: "click-open",
+				HERDR_PLUGIN_ROOT: opener.root,
+				HERDR_PLUGIN_CLICKED_URL: pathToFileURL(shapeFile).href,
+			},
+			stdio: "ignore",
+		});
+	} catch (error) {
+		const message = errorMessage(error).split("\n")[0];
+
+		return `viewer: did not open: the click-open opener failed (${message})`;
+	}
+
+	return "viewer: opened";
 }
 
 /**
@@ -157,7 +270,7 @@ async function shapedPromptAsStarted(log, shapeFile) {
 		}
 
 		if (
-			record !== null &&
+			isObjectValue(record) &&
 			record.action === "start" &&
 			record.shapeFile === shapeFile &&
 			isStringValue(record.shapedPrompt)
