@@ -1,7 +1,6 @@
 # pi-prompt-shaper
 
-The Shaper lifts thin typed prompts toward a consistent high-quality shape, in its own pi package,
-separate from pi-prompterize.
+The Shaper lifts thin typed prompts toward a consistent high-quality shape, in its own pi package.
 
 ## Language
 
@@ -9,11 +8,6 @@ separate from pi-prompterize.
 The pi extension in this repo, which lifts a thin typed prompt toward a consistent high-quality
 shape.
 _Avoid_: rewriter, enhancer, prompterize
-
-**Tweaker**:
-pi-prompterize's role in the pair: a cheap model that silently repairs typos and near-miss names,
-plus the Clarity note that lets the main agent ask when a prompt is unclear.
-_Avoid_: Fixer (the Tweaker's own part), pi-shaper
 
 **Typed prompt**:
 A prompt the Boss types into an interactive pi session. Prompts written by a Factory node, an
@@ -52,6 +46,6 @@ _Avoid_: interview, clarification, follow-up questions
 
 **Correction log**:
 The one JSONL file outside every repo, under pi's data folder, where each shaped prompt, the
-elements it carries, and what became of it (shaped, kept, reverted or edited) are recorded in the
-record shape pi-prompterize's Correction log uses, so a later study can judge the lift.
+elements it carries, and what became of it (shaped, kept, reverted or edited) are recorded, so a
+later study can judge the lift.
 _Avoid_: history, audit log, metrics
