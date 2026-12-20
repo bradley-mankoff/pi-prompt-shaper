@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+/**
+ * The plumbing script the shape-prompt skill runs, so an agent shaping a prompt runs commands
+ * instead of following file and log steps by hand. It calls no model.
+ *
+ * Its shape file and use log live outside every repo, under the user's data folder
+ * (`XDG_DATA_HOME` when set, else `~/.local/share`), in `pi-prompt-shaper`: the shape files in
+ * `shapes/`, and the use log as `use-log.jsonl` beside that folder.
+ */
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+const USAGE = `usage:
+  shape-prompt.mjs start --rough <rough prompt> --shaped <shaped prompt>
+  shape-prompt.mjs finish --shape-file <path> --reply <the Boss's reply>`;
+
+/** An error's message, for a catch that may have caught anything. */
+function errorMessage(error) {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Whether a decoded JSON value is a string. This is the repo's decode idiom rather than typeof,
+ * which the lint rules leave only for an existence probe.
+ */
+function isStringValue(value) {
+	return String(value) === value;
+}
+
+/** The data folder's paths: the shape files' folder and the use log beside it. */
+function dataPaths() {
+	const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+	const folder = join(dataHome, "pi-prompt-shaper");
+
+	return { shapes: join(folder, "shapes"), log: join(folder, "use-log.jsonl") };
+}
+
+/** A file name no two uses share: the time, so names sort in order, and a random id. */
+function shapeFileName() {
+	const stamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
+
+	return `shape-${stamp}-${randomUUID()}.md`;
+}
+
+/** What one git command in a folder answers, or an empty string when git or the repo cannot. */
+function git(cwd, args) {
+	try {
+		return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	} catch {
+		return "";
+	}
+}
+
+/**
+ * The repo a run happened in and its branch, each null where there is none. A worktree records the
+ * repo it belongs to (from the shared git folder), not the worktree's own folder name, so a repo's
+ * uses stay under one name.
+ */
+function repoFacts(folder) {
+	const top = git(folder, ["rev-parse", "--show-toplevel"]);
+
+	if (top === "") {return { repo: null, branch: null };}
+
+	const common = git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const branch = git(folder, ["symbolic-ref", "--short", "HEAD"]);
+
+	return {
+		repo: common === "" ? basename(top) : basename(dirname(common)),
+		branch: branch === "" ? null : branch,
+	};
+}
+
+/** The agent running the script, as far as the environment tells: pi, Claude Code, or null. */
+function agentName() {
+	if (process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT) {return "claude-code";}
+
+	if (process.env.PI_CODING_AGENT || process.env.AI_AGENT === "pi") {return "pi";}
+
+	return null;
+}
+
+/**
+ * Append one record to the use log. The log is a study aid, so whatever goes wrong with it is
+ * reported and dropped, never raised.
+ */
+async function appendRecord(log, record) {
+	try {
+		await mkdir(dirname(log), { recursive: true });
+		await appendFile(log, `${JSON.stringify(record)}\n`, "utf8");
+	} catch (error) {
+		process.stderr.write(`shape-prompt: the use log at ${log} could not be written: ${errorMessage(error)}\n`);
+	}
+}
+
+/** Write the shaped prompt to a new shape file, print its path, and log the use. */
+async function start(rough, shaped) {
+	const paths = dataPaths();
+	const folder = process.cwd();
+	const shapeFile = join(paths.shapes, shapeFileName());
+
+	try {
+		await mkdir(paths.shapes, { recursive: true });
+		await writeFile(shapeFile, shaped, "utf8");
+	} catch (error) {
+		// The skill can still show the shaped prompt in the chat, so a data folder that cannot be
+		// written is reported and ends the run without failing it.
+		process.stderr.write(`shape-prompt: no shape file was written under ${paths.shapes}: ${errorMessage(error)}\n`);
+
+		return;
+	}
+
+	// The path is printed before the log is tried, so a use log that cannot be written never
+	// hides the shape the skill is about to show.
+	process.stdout.write(`${shapeFile}\n`);
+
+	await appendRecord(paths.log, {
+		action: "start",
+		time: new Date().toISOString(),
+		folder,
+		...repoFacts(folder),
+		agent: agentName(),
+		roughPrompt: rough,
+		shapedPrompt: shaped,
+		shapeFile,
+	});
+}
+
+/**
+ * The shaped prompt a start record wrote for this shape file, or null when the log has none: it
+ * could not be read, or the start's own log write failed. The log is the only place the shaped
+ * prompt as start wrote it is kept, since the shape file holds the shaped prompt and nothing else.
+ * Each line is parsed on its own, so one damaged line (a half-written append) says nothing about
+ * this shape file and the records after it still do.
+ */
+async function shapedPromptAsStarted(log, shapeFile) {
+	let lines;
+
+	try {
+		lines = (await readFile(log, "utf8")).split("\n").filter((line) => line.trim() !== "");
+	} catch {
+		return null;
+	}
+
+	let shaped = null;
+
+	for (const line of lines) {
+		let record;
+
+		try {
+			record = JSON.parse(line);
+		} catch {
+			continue;
+		}
+
+		if (
+			record !== null &&
+			record.action === "start" &&
+			record.shapeFile === shapeFile &&
+			isStringValue(record.shapedPrompt)
+		) {
+			shaped = record.shapedPrompt;
+		}
+	}
+
+	return shaped;
+}
+
+/** Log what became of one shape file: whether the Boss edited it, the edited text, and his reply. */
+async function finish(shapeFile, reply) {
+	const paths = dataPaths();
+	const path = resolve(shapeFile);
+	const shown = await readFile(path, "utf8");
+	const started = await shapedPromptAsStarted(paths.log, path);
+	// A shape whose start record is missing cannot be compared; the record says null rather than
+	// guess, and the reply is kept either way.
+	const edited = started === null ? null : shown !== started;
+
+	const record = { action: "finish", time: new Date().toISOString(), shapeFile: path, edited, reply };
+
+	if (edited === true) {record.editedText = shown;}
+
+	await appendRecord(paths.log, record);
+}
+
+/** Start the script's action, or say what it was missing. */
+async function main() {
+	const { positionals, values } = parseArgs({
+		allowPositionals: true,
+		options: {
+			rough: { type: "string" },
+			shaped: { type: "string" },
+			"shape-file": { type: "string" },
+			reply: { type: "string" },
+		},
+	});
+
+	const [action] = positionals;
+
+	if (action === "start" && values.rough !== undefined && values.shaped !== undefined) {
+		await start(values.rough, values.shaped);
+
+		return;
+	}
+
+	if (action === "finish" && values["shape-file"] !== undefined && values.reply !== undefined) {
+		await finish(values["shape-file"], values.reply);
+
+		return;
+	}
+
+	process.stderr.write(`${USAGE}\n`);
+	process.exitCode = 2;
+}
+
+try {
+	await main();
+} catch (error) {
+	process.stderr.write(`shape-prompt: ${errorMessage(error)}\n`);
+	process.exitCode = 1;
+}
