@@ -1,10 +1,8 @@
 # pi-prompt-shaper
 
-The Shaper lifts thin typed pi prompts toward a consistent high-quality shape. It is a separate
-product from [pi-prompterize](https://github.com/bradley-mankoff/pi-prompterize), which stays the
-Tweaker: the Tweaker repairs typos and near-miss names silently, while the Shaper reorganizes a
+The Shaper lifts thin typed pi prompts toward a consistent high-quality shape. It reorganizes a
 thin prompt under standing headers, fills what it can from the session, and puts the result in
-the editor for accept or edit.
+the editor for accept or edit. It never corrects typos or near-miss names.
 
 This repository is the Shaper's own home. The package installs and loads, and with shaping on it
 checks each typed prompt for the standing elements (goal, context, constraints, done-when), fills
@@ -78,9 +76,8 @@ cap (`min(3 x the original's words, 250)`) is dropped, and the prompt goes on as
 stays silence.
 
 Every shaped prompt goes to the Correction log: one JSONL file outside every repo, at
-`~/.local/share/pi-shaper/corrections.jsonl` (or under `XDG_DATA_HOME` when it is set). It keeps
-the record shape pi-prompterize's Correction log uses, so the two products can be studied together:
-each record names the session, the model and thinking level, the folder and its repo facts, the
+`~/.local/share/pi-shaper/corrections.jsonl` (or under `XDG_DATA_HOME` when it is set). Each
+record names the session, the model and thinking level, the folder and its repo facts, the
 text as typed, the shaped text, and every standing element with the words and source that filled
 it, and the outcome (`shaped`, `kept`, `reverted` or `edited`). The shape is written when it
 reaches the editor, and its outcome when the Boss accepts it, presses `alt+r`, or sends his own
