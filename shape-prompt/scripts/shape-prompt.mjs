@@ -21,8 +21,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const USAGE = `usage:
-  shape-prompt.mjs start --rough <rough prompt> --shaped <shaped prompt>
-  shape-prompt.mjs finish --shape-file <path> --reply <the Boss's reply>`;
+  shape-prompt.mjs start --rough-file <rough prompt file> --shaped-file <shaped prompt file>
+  shape-prompt.mjs finish --shape-file <path> --reply-file <the Boss's reply file>`;
 
 /** An error's message, for a catch that may have caught anything. */
 function errorMessage(error) {
@@ -285,18 +285,31 @@ async function shapedPromptAsStarted(log, shapeFile) {
 /** Log what became of one shape file: whether the Boss edited it, the edited text, and his reply. */
 async function finish(shapeFile, reply) {
 	const paths = dataPaths();
-	const path = resolve(shapeFile);
-	const shown = await readFile(path, "utf8");
-	const started = await shapedPromptAsStarted(paths.log, path);
+	const shapeFilePath = resolve(shapeFile);
+	const shown = await readFile(shapeFilePath, "utf8");
+	const started = await shapedPromptAsStarted(paths.log, shapeFilePath);
 	// A shape whose start record is missing cannot be compared; the record says null rather than
 	// guess, and the reply is kept either way.
 	const edited = started === null ? null : shown !== started;
 
-	const record = { action: "finish", time: new Date().toISOString(), shapeFile: path, edited, reply };
+	const record = { action: "finish", time: new Date().toISOString(), shapeFile: shapeFilePath, edited, reply };
 
 	if (edited === true) {record.editedText = shown;}
 
 	await appendRecord(paths.log, record);
+}
+
+/**
+ * One value from the command line: the inline text when given, else the file it names, read as it
+ * stands. The skill hands the script files, so the shell never expands a prompt; the inline forms
+ * stay for direct use and the script's tests.
+ */
+async function valueFrom(inlineText, filePath) {
+	if (inlineText !== undefined) {return inlineText;}
+
+	if (filePath === undefined) {return undefined;}
+
+	return readFile(filePath, "utf8");
 }
 
 /** Start the script's action, or say what it was missing. */
@@ -305,24 +318,36 @@ async function main() {
 		allowPositionals: true,
 		options: {
 			rough: { type: "string" },
+			"rough-file": { type: "string" },
 			shaped: { type: "string" },
+			"shaped-file": { type: "string" },
 			"shape-file": { type: "string" },
 			reply: { type: "string" },
+			"reply-file": { type: "string" },
 		},
 	});
 
 	const [action] = positionals;
 
-	if (action === "start" && values.rough !== undefined && values.shaped !== undefined) {
-		await start(values.rough, values.shaped);
+	if (action === "start") {
+		const rough = await valueFrom(values.rough, values["rough-file"]);
+		const shaped = await valueFrom(values.shaped, values["shaped-file"]);
 
-		return;
+		if (rough !== undefined && shaped !== undefined) {
+			await start(rough, shaped);
+
+			return;
+		}
 	}
 
-	if (action === "finish" && values["shape-file"] !== undefined && values.reply !== undefined) {
-		await finish(values["shape-file"], values.reply);
+	if (action === "finish") {
+		const reply = await valueFrom(values.reply, values["reply-file"]);
 
-		return;
+		if (values["shape-file"] !== undefined && reply !== undefined) {
+			await finish(values["shape-file"], reply);
+
+			return;
+		}
 	}
 
 	process.stderr.write(`${USAGE}\n`);

@@ -32,12 +32,5 @@ export default defineConfig({
 				"typescript/no-floating-promises": "off",
 			},
 		},
-		{
-			files: ["evals/**", "tests/fixtures/scout-pi.mjs"],
-			rules: {
-				// evals/lift.ts is a command-line report whose output is the console, and scout-pi.mjs stands in for the pi executable.
-				"no-console": "off",
-			},
-		},
 	],
 });
